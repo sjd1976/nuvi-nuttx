@@ -1,0 +1,33 @@
+# Private dev-only backups, firmware, Ghidra projects, and raw RE notes (never commit)
+/private
+
+# Proprietary firmware and locally extracted blobs (never commit)
+/blobs
+firmware/
+*.gcd
+*.GCD
+
+# Device backups, captures, and logs (may contain serials, coordinates, or phone info)
+captures/
+staging/
+*.img
+*.img.sha256
+*.log
+
+# Build outputs
+*.o
+*.elf
+*.bin
+*.map
+*.nvu
+empty.bin
+preview
+tools/nuvi1390/gpssim/sim1390
+tools/nuvi1390/gpssim/replay1390
+tools/gpsnav_host/test_nav
+__pycache__/
+*.pyc
+
+# Private local agent context (never commit)
+CLAUDE.local.md
+GEMINI.md

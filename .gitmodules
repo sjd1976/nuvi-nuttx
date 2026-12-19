@@ -1,0 +1,8 @@
+[submodule "nuttx"]
+	path = nuttx
+	url = ../nuttx.git
+	branch = nuvi
+[submodule "apps"]
+	path = apps
+	url = ../nuttx-apps.git
+	branch = nuvi
