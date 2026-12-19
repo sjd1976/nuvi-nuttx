@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Export a strictly clean, publish-ready ~/nuvi-nuttx-public from ~/nuvi-nuttx.
+"""Export tracked files of ~/nuvi-nuttx into the public repo ~/nuvi-nuttx-public.
 
-Copies ONLY tracked git history/files (never private/, blobs/, captures/, or
-untracked artifacts), wires up the GitHub remotes for sjd1976, and runs
-scripts/scrub_check.py --strict on the exported tree.
+Default (incremental): ~/nuvi-nuttx-public holds the published history. For each repo (nuttx, apps, then the
+superproject) the current private tree, minus HOLD_PATHS, becomes ONE new normal commit on top of the published
+tip (nothing is rewritten; push without --force). Private history never enters the public history. The commit
+message lists the private commit subjects since the last export (state in private/export_state.json).
+
+--initial: rebuild ~/nuvi-nuttx-public from scratch as a short history (one superproject commit; nuttx: upstream
+base + KEEP_COMMITS + one port commit; apps: upstream base + one commit). Only for the first publication: pushing
+it over an existing public history needs a force push.
+
+Both modes pin the sjd1976 identity/credentials and run scripts/scrub_check.py --strict on the result.
 
 Usage:
-  python3 scripts/export_public.py [--out ~/nuvi-nuttx-public]
+  python3 scripts/export_public.py [--out DIR] [--message TEXT] [--initial]
 """
 import argparse
 import os
@@ -19,7 +26,7 @@ DEFAULT_OUT = os.path.join(os.path.dirname(DEV), "nuvi-nuttx-public")
 GH_USER = "sjd1976"
 GH_EMAIL = "360515098+sjd1976@users.noreply.github.com"      # numeric noreply: links commits to the account
 # Paths kept out of the PUBLIC history (every commit) until released; README lines that reference them are dropped.
-HOLD_PATHS = ["BLOG_POST.md", "docs/images", "CLAUDE.md", "AGENTS.md", "docs/agents"]   # agent notes stay private
+HOLD_PATHS = ["BLOG_POST.md", "CLAUDE.md", "AGENTS.md", "docs/agents"]   # agent notes stay private; blog not released yet
 CRED_FILE = os.environ.get("NUVI_PUBLIC_CREDENTIALS", os.path.expanduser("~/.config/git/nuvi52-public.credentials"))
 
 
@@ -37,7 +44,7 @@ except FileNotFoundError:
     sys.exit(0)
 out, skip = [], False
 for ln in lines:
-    if ln.startswith("### Screenshots"):
+    if ln.startswith("### Screenshots") and any(h.startswith("docs/images") for h in hold):
         skip = True
         continue
     if skip:
@@ -178,9 +185,133 @@ def pin_identity(repo):
     run(["git", "config", "user.email", GH_EMAIL], cwd=repo)
 
 
+def filter_readme(text, hold):
+    """README.md with lines that reference held paths removed (and the screenshot gallery if images are held)."""
+    out, skip = [], False
+    for ln in text.split("\n"):
+        if ln.startswith("### Screenshots") and any(h.startswith("docs/images") for h in hold):
+            skip = True
+            continue
+        if skip:
+            if ln.startswith("---") or ln.startswith("## "):
+                skip = False
+                while out and out[-1] == "":
+                    out.pop()
+                out.append("")
+            else:
+                continue
+        if any(h in ln for h in hold):
+            if out and out[-1] == "" and ln.startswith("!["):
+                out.pop()
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+STATE = os.path.join(DEV, "private", "export_state.json")
+REPOS = (("nuttx", "nuttx", "nuvi"), ("apps", "nuttx-apps", "nuvi"))   # (dir, GitHub repo, branch)
+
+
+def load_state():
+    import json
+    try:
+        return json.load(open(STATE))
+    except FileNotFoundError:
+        return {}
+
+
+def save_state(state):
+    import json
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    json.dump(state, open(STATE, "w"), indent=1)
+
+
+def subjects(src, since, ref):
+    rng = f"{since}..{ref}" if since else f"-1 {ref}"
+    return [l for l in git(src, "log", "--no-merges", "--format=%s", *rng.split()).split("\n") if l.strip()]
+
+
+def incremental_commit(out_repo, src_repo, src_ref, branch, hold, gitlinks, msg):
+    """One normal commit on out_repo's branch whose tree = src_ref's tree minus HOLD (README filtered),
+    gitlinks replaced. Returns the new tip (unchanged tip if the tree is identical)."""
+    env = commit_env(out_repo)
+    tip = git(out_repo, "rev-parse", branch)
+    tmp = "refs/export/src"
+    subprocess.run(["git", "fetch", "-q", "--no-tags", f"file://{src_repo}", f"+{src_ref}:{tmp}"], cwd=out_repo,
+                   check=True)
+    idx = os.path.join(out_repo, ".git", "export_index")
+    ienv = dict(env, GIT_INDEX_FILE=idx)
+    subprocess.run(["git", "read-tree", tmp], cwd=out_repo, env=ienv, check=True)
+    for h in hold:
+        subprocess.run(["git", "rm", "-q", "-r", "--cached", "--ignore-unmatch", "--", h], cwd=out_repo, env=ienv,
+                       check=True)
+    entry = git(out_repo, "ls-files", "-s", "--", "README.md", env=ienv)
+    if entry and hold:
+        mode, sha = entry.split()[0], entry.split()[1]
+        text = git(out_repo, "cat-file", "blob", sha)
+        new = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=out_repo, input=filter_readme(text, hold)
+                             + "\n", text=True, capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "update-index", "--cacheinfo", f"{mode},{new},README.md"], cwd=out_repo, env=ienv,
+                       check=True)
+    for path, sha in gitlinks.items():
+        subprocess.run(["git", "update-index", "--cacheinfo", f"160000,{sha},{path}"], cwd=out_repo, env=ienv,
+                       check=True)
+    tree = git(out_repo, "write-tree", env=ienv)
+    os.remove(idx)
+    subprocess.run(["git", "update-ref", "-d", tmp], cwd=out_repo, check=True)
+    if tree == git(out_repo, "rev-parse", f"{tip}^{{tree}}"):
+        print(f"= {os.path.basename(out_repo)}: no changes", flush=True)
+        return tip
+    now = dict(env, GIT_AUTHOR_DATE=None, GIT_COMMITTER_DATE=None)
+    now = {k: v for k, v in now.items() if v is not None}
+    new = git(out_repo, "commit-tree", tree, "-p", tip, "-m", msg, env=now)
+    run(["git", "update-ref", f"refs/heads/{branch}", new, tip], cwd=out_repo)
+    run(["git", "reset", "-q", "--hard", branch], cwd=out_repo)
+    # drop the fetched private objects again (they were never referenced by a public commit)
+    subprocess.run(["git", "reflog", "expire", "--expire=now", "--all"], cwd=out_repo, check=True)
+    subprocess.run(["git", "gc", "-q", "--prune=now"], cwd=out_repo, check=True)   # also drops packed ones
+    return new
+
+
+def check_published(repo, branch):
+    """The local public repo must be exactly what GitHub has (no unpushed or diverged state)."""
+    remote = git(repo, "ls-remote", "origin", f"refs/heads/{branch}").split()
+    local = git(repo, "rev-parse", branch)
+    if not remote or remote[0] != local:
+        sys.exit(f"export_public: {repo} {branch} = {local[:10]} but GitHub has "
+                 f"{remote[0][:10] if remote else 'nothing'}; push or re-sync first")
+
+
+def export_incremental(out, message):
+    state = load_state()
+    if not os.path.isdir(os.path.join(out, ".git")):
+        sys.exit(f"export_public: {out} is not the public repo; run with --initial for a first publication")
+    for d, _, branch in REPOS:
+        check_published(os.path.join(out, d), branch)
+    check_published(out, "main")
+    gitlinks, new_state, notes = {}, {}, []
+    for d, _, branch in REPOS:
+        src, dst = os.path.join(DEV, d), os.path.join(out, d)
+        if git(src, "rev-parse", "master") != git(dst, "rev-parse", "master"):
+            sys.exit(f"export_public: {d}: the upstream base (master) moved; incremental export cannot carry a "
+                     "rebase onto new upstream - decide how to publish that first")
+        subj = subjects(src, state.get(d), branch)
+        msg = message or (f"Update ({d})\n\n" + "\n".join(f"- {x}" for x in subj) + "\n")
+        gitlinks[d] = incremental_commit(dst, src, f"refs/heads/{branch}", branch, [], {}, msg)
+        new_state[d] = git(src, "rev-parse", branch)
+        notes += subj
+    subj = subjects(DEV, state.get("main"), "main")
+    msg = message or ("Update\n\n" + "\n".join(f"- {x}" for x in dict.fromkeys(subj + notes)) + "\n")
+    incremental_commit(out, DEV, "refs/heads/main", "main", HOLD_PATHS, gitlinks, msg)
+    new_state["main"] = git(DEV, "rev-parse", "main")
+    return new_state
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=DEFAULT_OUT)
+    ap.add_argument("--message", help="commit message for the new public commits (default: private subjects)")
+    ap.add_argument("--initial", action="store_true", help="rebuild from scratch as a short history (force push)")
     args = ap.parse_args()
     out = os.path.abspath(os.path.expanduser(args.out))
     if out == DEV:
@@ -192,6 +323,13 @@ def main():
         st = subprocess.check_output(["git", "-C", p, "status", "--porcelain", "--untracked-files=no"], text=True)
         if st.strip():
             sys.exit(f"export_public: uncommitted tracked changes in {p}; commit first:\n{st}")
+
+    if not args.initial:
+        state = export_incremental(out, args.message)
+        scrub(out)
+        save_state(state)
+        print(f"\nPublic repo updated at: {out} (push normally: submodules nuvi first, then main)")
+        return
 
     if os.path.exists(out):
         shutil.rmtree(out)
@@ -220,13 +358,18 @@ def main():
     squash_superproject(out, gitlinks)
     hold_back(out)       # one commit now: drops HOLD_PATHS, prunes every other ref, gc
 
-    # Verify strict scrub check on the exported public tree
+    scrub(out)
+    save_state({d: git(os.path.join(DEV, d), "rev-parse", b) for d, _, b in REPOS} | {"main": git(DEV, "rev-parse", "main")})
+    print(f"\nClean public export ready at: {out}")
+
+
+def scrub(out):
+    """Strict scrub check on the exported public tree."""
     cmd = [sys.executable, os.path.join(out, "scripts", "scrub_check.py"), "--strict"]
     extra = os.path.join(DEV, "private", "scrub_extra.txt")
     if os.path.isfile(extra):
         cmd += ["--extra-patterns", extra]
     run(cmd, cwd=out)
-    print(f"\nClean public export ready at: {out}")
 
 
 if __name__ == "__main__":

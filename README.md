@@ -4,6 +4,8 @@ Two old Garmin car GPS units, a **nüvi 52** and a **nüvi 1390**, given a secon
 replaced by the open-source real-time OS [Apache NuttX](https://nuttx.apache.org/) with an
 [LVGL](https://lvgl.io/) touch interface written from scratch.
 
+![nüvi 52 (left, GPS simulator) and nüvi 1390 (right) running the same NuttX + LVGL launcher](docs/images/nuvi52_nuvi1390_launcher.jpg)
+
 The two units have completely different chips inside (MediaTek on the 52, ST on the 1390) but run the same OS,
 the same launcher and the same GPS position solver. Garmin's own recovery loader is never touched, so a unit
 can always be put back to stock.
@@ -53,6 +55,15 @@ If you prefer to drive it by hand, the same docs are the manual:
 | get back to stock | [docs/recovery.md](docs/recovery.md) |
 | nüvi 52 hardware and drivers | [docs/nuvi52.md](docs/nuvi52.md), [docs/nuvi52_drivers.md](docs/nuvi52_drivers.md), [docs/nuvi52_gps.md](docs/nuvi52_gps.md) |
 | nüvi 1390 hardware, Bluetooth, GPS | [docs/nuvi1390.md](docs/nuvi1390.md), [docs/nuvi1390_bluetooth.md](docs/nuvi1390_bluetooth.md), [docs/nuvi1390_gps.md](docs/nuvi1390_gps.md) |
+
+### Screenshots
+
+| | |
+|---|---|
+| ![Boot monitors: nüvi 52 v11 and nüvi 1390 m5](docs/images/boot_monitors.jpg) | ![nüvi 1390 launcher](docs/images/nuvi1390_launcher.jpg) |
+| Boot screens on both units, counting down to start NuttX | nüvi 1390 launcher with the Bluetooth Phone app |
+| ![3D GPS globe on the nüvi 1390](docs/images/nuvi1390_gps_globe.jpg) | ![Hands-free call on the nüvi 1390](docs/images/nuvi1390_phone_call.jpg) |
+| 3D GPS globe (fed by the GPS simulator) | Hands-free call through the Bluetooth chip (number redacted) |
 
 ---
 
