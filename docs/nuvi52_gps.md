@@ -14,7 +14,7 @@ expects acquisition commands every epoch. There is no NMEA and no position outpu
 | | |
 |---|---|
 | Enable | GPIO 60, active high. `GPSIOC_POWER 1` pulses it low for 100 ms, then waits 20 ms |
-| UART | UART1 at `0x80026000`, clock gate bit 6. Its IRQ (3, *bring-up notes*) is not used: RX is drained from the 1 kHz tick |
+| UART | UART1 at `0x80026000`, clock gate bit 6. RX uses its IRQ (3, *bring-up notes*), with the 1 kHz tick as a safety net |
 | UART clock | **58.5 MHz.** 38400 baud: HIGHSPEED 2, DLL `0x7d`, DLM 1. 115200: HIGHSPEED 3, DLL 2, DLM 0, `+0x28 = 0xfd`, `+0x2c = 0x7e` |
 | Crystal | 26 MHz TCXO |
 | Firmware | 32,764-byte (`0x7ffc`) DSP program, first bytes `fa 3f`. Not in this repository: `tools/extract_blobs.py --device 52` extracts it from the official 4.00 update into `blobs/nuvi52/gps_dsp.bin`, and `gps_dsp.S` links it into the app. `gps_boot()` refuses any other size or header |
@@ -173,7 +173,7 @@ After three failed restarts the service keeps running without epochs. `gps stop`
 - `gps sim [LAT LON [ALT]]` runs the real solver on a synthetic constellation (default Greenwich, 51.4769 N
   0.0005 W). Use it for screenshots and UI tests.
 - `gps sats` lists PRN, channel, C/N0, subframes, ephemeris, az/el, Doppler and residuals.
-- `GPSIOC_STATS` (`overruns`) shows lost UART bytes. Overruns point to IRQs being held off for > ~1.4 ms
+- `GPSIOC_STATS` (`overruns`) shows lost UART bytes. `gps` prints them. Overruns point to IRQs being held off for > ~1 ms
   (see [nuvi52.md](nuvi52.md) section 11, item 1).
 - `baremetal/nuvi52/ramprog/gpsboot.c` is the bare-metal version of the boot sequence (RAM program for
   `nuvimon run`, logs at `0x11100000`).

@@ -28,7 +28,7 @@ than the current code. Hardware overview: [nuvi1390.md](nuvi1390.md).
 | Reset | GPIO 53 = bank `0x101e5000` bit 21. **High = held in reset**: `+0x14` DIRS, `+0x04` DATS (hold), `+0x08` DATC (release). |
 | Audio | MSP0 `0x101f9000` (I2S master) → BC5 digital audio input → BC5 codec → amplifier (GPIO 58 = bank `0x101e5000` bit 26, high = on) → speaker. The BC5 is the only codec on this board: I2C `0x46` doesn't answer. |
 | Mic | on the BC5's own analog input. The host never sees mic samples. In a call, audio is SCO ↔ BC5 codec with CVC inside the chip. |
-| IRQ | UART3 is VIC line 30, but the driver polls (1 ms). |
+| IRQ | VIC line 30: RX interrupt at 4 bytes and on RX timeout, into a 1 KB ring. If the line misbehaves the driver switches it off and polls every 1 ms. |
 
 The BC5 needs about 1.4 s after reset release before it answers BCSP SYNC *(bring-up notes)*.
 
@@ -144,8 +144,7 @@ and not yet confirmed live.
 | `0x28` | `{dev, 1, 4, '1', '2', '3', '4', 0}` | legacy PIN reply, one char per word [V] | service, on `0x21d` |
 | `0x34` | `{mode, rate_hz, rate_hz}` | audio route, reply `0x12d` [L]: mode 5 = host I2S → speaker (media), mode 0 = call (SCO ↔ codec + CVC) | `sta206x_pcm.c` |
 
-**Answer and reject:** `0x0f` answers and `0x10` rejects. Older notes and the name table in `bt_vm.c` (`g_names`,
-used only for log labels) still show them swapped. The `BTOP_*` defines, the functions and this table are correct.
+**Answer and reject:** `0x0f` answers and `0x10` rejects. Older notes have them swapped.
 
 ### 4.2 Events
 
@@ -171,10 +170,12 @@ used only for log labels) still show them swapped. The `BTOP_*` defines, the fun
 
 ### 5.1 `/dev/bc5`
 
-- read: `phase= err= link= links= rx= bad= retx= vm_n= vmq_drop=`, then `app ps: OK/N in RAM store, active op02 R
+- read: `phase= err= link= links= rx= bad= retx= vm_n= vmq_drop=`, `uart: irqs= overruns= ring_drop=` (`(off)` = the
+  interrupt was given up, the driver polls), then `app ps: OK/N in RAM store, active op02 R
   op04 R` (R = reply status), `pairing: boot load RET (N keys), last save RET (N keys)`, the last `ps` debug line,
   `chan rx:` packet counts per channel, and the last packets seen on unexpected channels.
-- write `pairsave`: save the pairing now (§7).
+- write `pairsave`: save the pairing now (§7). If any key cannot be read, the old file stays. In `/dev/bc5`, `last save 1
+  (0 keys)` right after boot means "not tried yet"; after a save 1 = written, 0 = nothing changed.
 - write `ps KEY [N [STORES]]`: read-only GETREQ of a PS key to the syslog (debug). Values in the pairing range print as
   `(value hidden)` when they differ from the template.
 
@@ -182,7 +183,7 @@ used only for log labels) still show them swapped. The `BTOP_*` defines, the fun
 
 - write: exactly one VM message `{len_words, 0x0201, op, nbytes, payload...}`. The driver checks the frame
   (length/word consistency) and sends it reliably on channel 13. Only channel 13 is reachable: no BCCMD, no PS
-  writes, no channel 12. **Op `0x26` isn't filtered.**
+  writes, no channel 12. A bare op `0x26` is refused (`-EPERM`).
 - read: one received message (reply or event), from a 16-entry queue (128 bytes each, the oldest dropped and counted
   in `vmq_drop`). Blocks up to 1 s, then `-EAGAIN` (at once with `O_NONBLOCK`). **Single reader**: the `btvm` service.
 - In-kernel callers (`sta206x_pcm.c`) use `sta206x_bc5_vm(msg, len, want_id)`. It sends and waits up to 1.5 s for the
@@ -292,14 +293,8 @@ Volume: `0x16 {1, 0..15}` acts on the call and on media alike.
 
 | Issue | Status |
 |---|---|
-| The service isn't started at boot (only by the Phone screen or `bt`). | Start it from the launcher's init so pairing replies, call routing and pair saves always work. |
 | Dial-out (`0x0d`) has never been tested on the unit. | Open |
 | Phonebook / call lists (`0x1a`, `0x1b`, `0x1c`, `0x20`, event `0x20b`) aren't implemented. | Open |
 | No auto-reconnect from the host side (ops `0x06` / `0x09`). The app's own reconnect behaviour after boot hasn't been characterised. | Open |
 | Events `0x216` / `0x217` (audio related) aren't handled. | Open |
-| VM reply race: the driver keeps only the last channel-13 message (`vm_msg`), and `sta206x_bc5_vm()` checks it every 10 ms. If an event arrives right after the wanted reply, the reply is overwritten and the call times out (the reply still reaches `/dev/btvm`). | Hardening open: match replies on receive |
-| `send_rel()` doesn't abort when the chip restarts mid-retransmit: it retries for up to 2 s before the link reset. | Hardening open |
-| UART3 RX is polled every 1 ms with a 16-byte FIFO. At 115200 baud the FIFO fills in about 1.4 ms, so a long IRQ-off section (for example a moviNAND read burst) can overrun it. BCSP retransmits reliable packets; unreliable ones are lost (counted as `bad`). | Move RX to the UART3 IRQ (line 30) |
-| `/dev/btvm` doesn't filter op `0x26`. | Filter it, or check its payload length |
-| `g_names` in `bt_vm.c` labels `0x0f` as `call_reject` and `0x10` as `call_answer` (swapped): logs and `bt mon` show the wrong names. | Fix the table |
 | Several comments in `bt_vm.h`, `bt_vm.c` and `sta206x_bc5.c` point to files that aren't in this tree (`tools/mkbtps1390.py`, `baremetal/ramprog/bttone2.c`, notes documents that are not part of the repo). | Cosmetic. `tools/extract_blobs.py` produces `bc5ps.bin`. |

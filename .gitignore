@@ -27,6 +27,7 @@ tools/nuvi1390/gpssim/replay1390
 tools/gpsnav_host/test_nav
 __pycache__/
 *.pyc
+tools/android/nuvi-bt-proxy/build/
 
 # Private local agent context (never commit)
 CLAUDE.local.md

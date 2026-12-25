@@ -27,7 +27,10 @@ GH_USER = "sjd1976"
 GH_EMAIL = "360515098+sjd1976@users.noreply.github.com"      # numeric noreply: links commits to the account
 # Paths kept out of the PUBLIC history (every commit) until released; README lines that reference them are dropped.
 HOLD_PATHS = ["BLOG_POST.md", "CLAUDE.md", "AGENTS.md", "docs/agents"]   # agent notes stay private; blog not released yet
+HOLD_FILE = os.path.join(DEV, "private", "hold_paths.txt")               # more held paths, one per line; required
 CRED_FILE = os.environ.get("NUVI_PUBLIC_CREDENTIALS", os.path.expanduser("~/.config/git/nuvi52-public.credentials"))
+# If ~/.ssh/config defines this host alias (key of the public account), pushes go over SSH; fetch stays HTTPS.
+SSH_HOST = os.environ.get("NUVI_PUBLIC_SSH_HOST", f"github-{GH_USER}")
 
 
 def run(cmd, cwd=None):
@@ -183,6 +186,18 @@ def pin_identity(repo):
     run(["git", "config", "credential.username", GH_USER], cwd=repo)
     run(["git", "config", "user.name", GH_USER], cwd=repo)
     run(["git", "config", "user.email", GH_EMAIL], cwd=repo)
+    url = git(repo, "remote", "get-url", "origin")
+    prefix = f"https://github.com/{GH_USER}/"
+    if url.startswith(prefix) and ssh_alias_configured():
+        run(["git", "config", "remote.origin.pushurl", f"git@{SSH_HOST}:{GH_USER}/{url[len(prefix):]}"], cwd=repo)
+
+
+def ssh_alias_configured():
+    try:
+        with open(os.path.expanduser("~/.ssh/config")) as f:
+            return any(line.split()[:2] == ["Host", SSH_HOST] for line in f)
+    except OSError:
+        return False
 
 
 def filter_readme(text, hold):
@@ -237,7 +252,7 @@ def incremental_commit(out_repo, src_repo, src_ref, branch, hold, gitlinks, msg)
     env = commit_env(out_repo)
     tip = git(out_repo, "rev-parse", branch)
     tmp = "refs/export/src"
-    subprocess.run(["git", "fetch", "-q", "--no-tags", f"file://{src_repo}", f"+{src_ref}:{tmp}"], cwd=out_repo,
+    subprocess.run(["git", "fetch", "-q", "--no-tags", "--recurse-submodules=no", f"file://{src_repo}", f"+{src_ref}:{tmp}"], cwd=out_repo,
                    check=True)
     idx = os.path.join(out_repo, ".git", "export_index")
     ienv = dict(env, GIT_INDEX_FILE=idx)
@@ -316,6 +331,11 @@ def main():
     out = os.path.abspath(os.path.expanduser(args.out))
     if out == DEV:
         sys.exit("export_public: refusing to overwrite dev workspace")
+
+    if not os.path.isfile(HOLD_FILE):
+        sys.exit(f"export_public: {HOLD_FILE} is missing; without it, private paths could be published")
+    with open(HOLD_FILE) as f:
+        HOLD_PATHS.extend(ln.strip() for ln in f if ln.strip() and not ln.startswith("#"))
 
     # Refuse if tracked changes are uncommitted
     for rel in (".", "nuttx", "apps"):

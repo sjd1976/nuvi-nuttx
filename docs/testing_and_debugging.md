@@ -132,6 +132,12 @@ that is running). `ps` CPU% over-charges tasks that wake on the tick; prefer `pr
   hang), `echo taskhang > /dev/crash` (priority-255 spin); `echo clear > /dev/crash` forgets the record. The test
   triggers really crash the unit: only use them while watching it.
 
+Stuck launcher (both units): the launcher writes `alive 120` to `/dev/crash` every few seconds. If it stops for 120 s
+although the task still exists, the kernel records what it was waiting for (and which task holds that lock) and
+restarts the unit. The watchdog above cannot see this case, because the rest of the system still runs. A self-update that
+is being written is never interrupted. `alive 0` cancels. A plugin that blocks the launcher for 120 s also triggers it.
+Tested on both units with `alive 1` (forced expiry); a real freeze of the launcher has not been seen yet.
+
 52: DRAM survives the watchdog reset (except `0x10f00000..0x110000ff`), so after a crash + reset into the monitor
 the RAM logs can be dumped: NLOG console ring at `0x11c00000`, USB driver log at `0x11f00000` (`'ULOG'` header,
 layout in `arch/arm/src/mt3351/Kconfig`), gauge state at `0x11ef0400`. `CONFIG_MT3351_WDT_KEEPALIVE` resets the

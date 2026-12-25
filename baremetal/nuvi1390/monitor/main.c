@@ -465,7 +465,8 @@ static void main_poll(void)
     RXCSR = 0;
     INDEX = 0;
     n_rx += n;
-    if (n >= 4) handle_cmd(c, n);
+    /* 0xf5 = network packet still in flight from an ESP32 host: not a command, must not stop autoboot */
+    if (n >= 4 && c[0] != 0xf5) handle_cmd(c, n);
   }
   INDEX = 0;
   if ((uint32_t)(hb_last - ticks()) > 2u * TIMER_HZ) {

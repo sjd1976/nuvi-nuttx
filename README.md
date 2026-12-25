@@ -19,6 +19,7 @@ can always be put back to stock.
 | Hands-free phone calls over Bluetooth | no (the 52 has no Bluetooth hardware) | yes: answer, reject, mute; dial-out from the screen and phonebook not yet |
 | Sound | yes | yes |
 | Battery gauge, charging, power off | yes | yes |
+| Internet, for the Weather app and clock sync | yes, over USB through a small ESP32-S3 board | yes, over USB (ESP32-S3) or Bluetooth |
 | Shows up as a USB drive on a PC | yes | yes |
 | Updates itself from a file copied onto the unit | yes | yes |
 | Turn-by-turn navigation / maps | no | no |
@@ -70,7 +71,7 @@ If you prefer to drive it by hand, the same docs are the manual:
 ## Repository at a glance
 
 - `nuttx/`, `apps/`: NuttX and NuttX-apps forks (submodules, branch `nuvi`) with the two chip ports, the board
-  support and the apps (launcher, GPS, Bluetooth).
+  support and the apps (launcher, GPS, Bluetooth, Weather).
 - `baremetal/`: small boot monitors that start NuttX and offer a USB debug link.
 - `tools/`: host tools (USB monitor client, update packager, blob extractor, per-unit flashers).
 - `docs/`: the documentation.

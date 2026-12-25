@@ -19,8 +19,8 @@ Common facts:
 | Node | Driver | Kconfig |
 |---|---|---|
 | `/dev/console` (monitor endpoints) | `mt3351_usbcon.c` | (always, unless `MT3351_USBDEV`) |
-| `/dev/ttyACM0` on the host, NSH USB console | `mt3351_usbdev.c` + NuttX CDC/ACM | `MT3351_USBDEV`, `CDCACM` |
-| `/dev/fb0` | `mt3351_fb.c` | `MT3351_FB`, `VIDEO_FB` |
+| `/dev/ttyACM0` on the host, NSH USB console | `musbdev.c` + NuttX CDC/ACM | `MT3351_USBDEV`, `CDCACM` |
+| `/dev/fb0` | `nuvi_fb.c` | `MT3351_FB`, `VIDEO_FB` |
 | `/dev/input0`, `/dev/tsinject` | `mt3351_touch.c` | `MT3351_TOUCH`, `INPUT` |
 | `/dev/backlight` | `mt3351_backlight.c` | always |
 | `/dev/power` | `mt3351_power.c` | always; `MT3351_CHARGER`, `MT3351_BATGAUGE` |
@@ -75,7 +75,8 @@ CIRQ at `0x80022040`:
 - `arm_decodeirq()` reads `+0x38` and dispatches, then writes the EOI after the handler. `arm_ack_irq()` is empty on
   purpose.
 - `NR_IRQS = 64`. Named: 8 USB, 39 GPT tick. Listed but unused: 1 (near LCD/clock), 10 (probably RTC), 47 (probably
-  touch). IRQ 3 = GPS UART1, 5 = debug UART3 and 55 = audio *(bring-up notes)*; none are used.
+  touch). IRQ 3 = GPS UART1 *(bring-up notes; used by `mt3351_gps.c`)*. 5 = debug UART3 and 55 = audio *(bring-up
+  notes)* are not used.
 - Address 0 is real memory (ITCM). The copy loop hides the null pointer from the optimiser
   (`__asm__("" : "+r"(zero))`). Keep that trick in any code that writes to `0x0`, and build bare-metal code with
   `-fno-delete-null-pointer-checks`.
@@ -134,7 +135,7 @@ Used when `CONFIG_MT3351_USBDEV` is **off** (`nsh`, `lvgl`).
   through the monitor's `print()` (still valid at that point), paints square 14 red and halts.
 - Host side: `tools/nuvimon.py console|nsh`, `tools/nuvi52/nuvid.py`.
 
-## 6. USB device controller (`mt3351_usbdev.c`, `hardware/mt3351_usb.h`, board `nuvi52_composite.c`)
+## 6. USB device controller (`musbdev.c`, `musbdev_regs.h`, board `nuvi52_composite.c`)
 
 Kconfig: `MT3351_USBDEV` (selects `USBDEV`), `MT3351_USBDEV_FLATREGS` (default off; flat endpoint window `+0x100`
 **not known to exist**), `MT3351_USBDEV_DISCONNECT_MS` (100), `MT3351_USBDEV_ENUMWDT` (off),
@@ -175,7 +176,7 @@ Kconfig: `MT3351_USBDEV` (selects `USBDEV`), `MT3351_USBDEV_FLATREGS` (default o
 - Verify: `lsusb` shows `1209:0002`; the host sees the GARMIN LUN (`/dev/disk/by-id/usb-nuvi52_nuvi52_NuttX_0101-0:1`);
   run `tools/nuvi52/nuvi.py stage` as a round-trip test.
 
-## 7. Framebuffer (`mt3351_fb.c`) and boot squares (`mt3351_fbdbg.c`)
+## 7. Framebuffer (`nuvi_fb.c`) and boot squares (`mt3351_fbdbg.c`)
 
 - `/dev/fb0`: 480x272, `FB_FMT_RGB16_565`, stride 960, one plane, no panning, no vsync. `up_fbinitialize()` takes
   the controller's layer-0 address (`0x80130020`) if it lies within `0x11c00000..0x12000000`, otherwise
@@ -231,9 +232,8 @@ AUXADC/touch block `0x80034000`: `+0x3c` command (`ch << 4`; X = 5, Y = 1, Z1 = 
 - `/dev/tsinject` (write-only, for automated tests): `t X Y [MS]` tap (default 80 ms), `s X1 Y1 X2 Y2 [MS]` swipe
   (default 300 ms, 10 ms steps), `d X Y`, `m X Y`, `u`. Samples go through the same `touch_event()` path as the pen.
   After a screen rebuild, leave ~1 s between injected taps *(bring-up notes)*.
-- **Known issue:** `ts_read()` holds `enter_critical_section()` across all four conversions. Each has a ~10 ms
-  timeout, so the worst case is ~40 ms with IRQs off, which starves the GPS UART drain. The block is shared with the
-  battery ADC (section 11). The fix is a mutex shared by both drivers.
+- The ADC block is shared with the battery readings (section 11). Both drivers take the mutex `g_mt3351_adclock`. Never
+  use a critical section here: a conversion can take up to ~10 ms, and that long without interrupts loses GPS bytes.
 - Verify: `tc` example or `home touch`. `nuvimon.py touch` (monitor `T` command) shows raw X/Y/Z1/Z2 without NuttX.
 
 ## 10. eMMC, GARMIN volume and self-update (`mt3351_emmc.c`)
@@ -294,10 +294,10 @@ version[32], flags 0, header CRC over bytes 0..59) followed by the region 0x0e i
 | `FWUIOC_RESET` | empty the buffer |
 | `FWUIOC_CHECK` | header magic/size/CRC, HWID, exact length, payload size (even, >= 256, fits), payload CRC, and the **loader's boot check** (`0xa55a` at `[+4]`, `LEND` at `[+0x10]`, HWID `0x064d` at `[+8]`, base `0x10032000`). Nothing is written before this passes |
 | `FWUIOC_INSTALL FWU_REAL` | region at 13824: (1) invalidate sector 0 (all `0xff`), so a power cut leaves a non-bootable region and the loader falls back to USB recovery; (2) write sectors 1..n-1, skipping identical ones; (3) write sector 0 last; (4) read back everything. Two write attempts per sector |
-| `FWUIOC_INSTALL FWU_TEST` | the same at sector 73824 (an unused part of region 0x0e), only if that area is erased or already holds this image |
+| `FWUIOC_INSTALL FWU_TEST` | the same at sector 96000 (an unused part of region 0x0e), only if that area is erased or already holds this image |
 | `read()` | `state=... len= version= done= total= written= unchanged= err= sector= bootable=` (`bootable=0` = sector 0 is currently invalid) |
 
-- The write window is open only during `fwu_install()` under the driver mutex. While an install runs, every other
+- The write window is open only during the updater (`fwu_begin()`..`fwu_end()`) under the driver mutex. While an install runs, every other
   operation returns `-EBUSY`.
 - The launcher (`apps/examples/nuvihome/fwu.c`) looks for `nuvi52_update.nvu` in `/mnt/garmin`, then `/mnt/sd`. The UI
   requires USB power and blocks Home/Restart during the install, and it renames the file to `.done` afterwards. The
@@ -403,15 +403,17 @@ The launcher parses the first fields with `sscanf`. Append new fields at the end
 
 - `ioctl`: `GPSIOC_POWER = _BOARDIOC(0x60)` (1 = clock gate bit 6 on, 38400, GPIO 60 low 100 ms then high, 20 ms
   wait; 0 = GPIO 60 low); `GPSIOC_BAUD = _BOARDIOC(0x61)` (0 = 38400, 1 = 115200; waits for TX empty, flushes RX);
-  `GPSIOC_STATS = _BOARDIOC(0x62)` -> `{rxbytes, overruns, dropped}`.
-- RX: no UART interrupt. `mt3351_gps_poll()` runs in the 1 kHz tick and drains the 16-byte FIFO into a 16 KB ring.
-  At 115200 that is ~11.5 bytes per tick, so **a delayed tick of more than ~1.4 ms overflows the FIFO** (`overruns`).
+  `GPSIOC_STATS = _BOARDIOC(0x62)` -> `{rxbytes, overruns, dropped, irqs}`.
+- RX: UART1 interrupt (IRQ 3) at 4 bytes in the 16-byte FIFO, plus `mt3351_gps_poll()` in the 1 kHz tick as a safety
+  net, into a 16 KB ring. At 115200 baud ~11.5 bytes arrive per ms, so **interrupts blocked for more than ~1 ms still
+  overflow the FIFO** (`overruns`). `gps` prints the counters. `interrupts` 0 while bytes arrive means that the
+  interrupt never fired or was switched off after 64 empty ones in a row; reception then relies on the tick.
   `read()` blocks for at most 100 ms and then returns 0, so callers can run timers; `O_NONBLOCK` returns `-EAGAIN`.
 - TX: polled. 16 bytes per THRE (FIFO empty), mutex-protected.
 - The protocol (DSP download, epochs) is in user space: [nuvi52_gps.md](nuvi52_gps.md),
   `apps/examples/nuvigps/gps_proto.c`. The DSP image `blobs/nuvi52/gps_dsp.bin` (32,764 bytes) is built into the app.
   `gps_boot()` refuses an image that is not `0x7ffc` bytes or does not start with `fa 3f`.
-- Planned fix: UART1 interrupt (IRQ 3 *(bring-up notes)*) instead of draining from the tick.
+- Verified on a unit (2026-12-25): no overruns while drawing on the screen, indoors without a fix.
 
 ## 14. RTC (`mt3351_rtc.c`)
 
@@ -452,3 +454,13 @@ media read-only instead of failing; opening 12-character 8.3 names without an LF
 attention for empty or changed LUNs; a WRMULTIPLE overrun fix; `syncfs`; and the `board_usbmsc_eject()` hook (weak
 no-op default; the 52 does not implement it). If you rebase onto a newer upstream, re-test drive mode both ways and a
 FAT write with read-back.
+
+## Crash log (`mt3351_crash.c`, `common/nuvi_crash.c`, `MT3351_CRASHLOG`)
+
+- **Crash** (assert or panic): the record is saved in RAM at `0x11e90000` (uncached, survives a reset) and the unit restarts.
+  `BOARD_RESET_ON_ASSERT=2`: this includes a failed assertion inside an app.
+- **Hang** with interrupts off: the hardware watchdog resets the unit after 10 s. The next boot finds the "was running"
+  marker at `0x11ef0500` and builds the record from the console log and the last sampled PCs, which survive the reset.
+  A reset from the PC looks the same. A thread that spins with interrupts on is not caught.
+- The next boot appends new records to `/mnt/garmin/crash.txt` once. `/dev/crash`: read = last record; write `assert` or
+  `hang` to test, `clear` to forget it.

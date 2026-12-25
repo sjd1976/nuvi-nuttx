@@ -16,12 +16,12 @@ re-verified against the current code.
 | RAM | 32 MB DDR at `0x10000000-0x11ffffff`. The window mirrors every 32 MB | `mt3351_mmu.c` map. Mirroring: *(bring-up notes)* |
 | Bus hazard | A read anywhere in `0x20000000-0x7fffffff` hangs the bus. There is no data abort, so the CPU never recovers | `HANG_RANGES` in `tools/nuvimon.py` |
 | Storage | 4 GB eMMC (7,733,248 sectors) on MSDC host 0 `0x8002e000`. microSD slot on MSDC host 2 `0x80030000`. Host 1 `0x8002f000` never answers | `mt3351_emmc.c`, `mt3351_sdcard.c` |
-| Display | 480x272 RGB565 parallel TFT (5.0"). The boot block sets up the LCD controller, panel timing and layer 0; the port never programs LCD timing | `mt3351_fb.c`. Panel part number: *(bring-up notes)* |
+| Display | 480x272 RGB565 parallel TFT (5.0"). The boot block sets up the LCD controller, panel timing and layer 0; the port never programs LCD timing | `nuvi_fb.c`. Panel part number: *(bring-up notes)* |
 | Touch | 4-wire resistive panel on the touch/AUXADC block `0x80034000` | `mt3351_touch.c` |
 | GPS | On-chip GPS core (MT3328 class) on UART1 `0x80026000` (58.5 MHz UART clock), enabled by GPIO 60, 26 MHz TCXO | `mt3351_gps.c`, `apps/examples/nuvigps/gps_proto.c` |
 | Audio | On-chip DAC `0x8004b000` driving a speaker amplifier on GPIO 47 | `mt3351_pcm.c` |
 | Battery | 1-cell Li-ion, 830 mAh nominal. The gauge assumes 600 mAh for an aged pack and an internal resistance of about 0.37 ohm | `GG_CAP_MAH`, `GG_R_MOHM` in `mt3351_power.c` |
-| USB | Mentor MUSB (MUSBHDRC layout) at `0x80100000`, IRQ 8, full speed only in our drivers. Mini-USB connector | `mt3351_usbcon.c`, `mt3351_usbdev.c` |
+| USB | Mentor MUSB (MUSBHDRC layout) at `0x80100000`, IRQ 8, full speed only in our drivers. Mini-USB connector | `mt3351_usbcon.c`, `musbdev.c` |
 | Debug UART | UART3 (`0x80028000`, 115200) is the stock firmware's debug console, probably on unpopulated pads. It is not used and the pads were not probed | *(bring-up notes)* |
 
 ### SoC peripheral map (only blocks the port touches)
@@ -41,8 +41,8 @@ re-verified against the current code.
 | Touch / AUXADC | `0x80034000` | `mt3351_touch.c`, `mt3351_power.c` (shared) |
 | Audio | `0x8004b000`. Analog part at `0x80061100-0x8006120c` | `mt3351_pcm.c` |
 | PMU / charger | `0x80061378` CHGCON, `0x80061414` charger watchdog, `0x80061418` key, `0x80061420` PSTAT, `0x80061428` PSTAT2 | `mt3351_power.c` |
-| USB (MUSB) | `0x80100000`. Monitor and `nuvimon` refuse `0x80100000-0x801000ff`: its read-to-clear registers and FIFOs would be disturbed | `mt3351_usbcon.c`, `mt3351_usbdev.c` |
-| LCD controller | `0x80130000`: `+0` control, layer n address `+0x20+8n`, stride `+0x24+8n` | `mt3351_fb.c`, monitor |
+| USB (MUSB) | `0x80100000`. Monitor and `nuvimon` refuse `0x80100000-0x801000ff`: its read-to-clear registers and FIFOs would be disturbed | `mt3351_usbcon.c`, `musbdev.c` |
+| LCD controller | `0x80130000`: `+0` control, layer n address `+0x20+8n`, stride `+0x24+8n` | `nuvi_fb.c`, monitor |
 
 ## 2. Boot chain
 
@@ -167,16 +167,18 @@ window). The heap is `_ebss .. CONFIG_RAM_START + CONFIG_RAM_SIZE`.
 | `0x11d7fc00-0x11dbf7ff` | **NC** | second framebuffer left by the boot block (unused) | - |
 | `0x11dd0000-0x11dd7fff` | **NC** | PCM ring (read by the audio block itself) | - |
 | `0x11e00000-0x11e8000f` | **NC** | tick profiler `"PROF"`: 64K x (pc, pid) | yes |
+| `0x11e90000-0x11e97fff` | **NC** | crash record (`NUVI_CRASH_BASE`) | yes |
 | `0x11ef0000-0x11ef0007` | **NC** | STAY marker (`board_reset(3)` / monitor) | yes |
 | `0x11ef0100-0x11ef0147` | **NC** | eMMC last-write debug record `"EMWD"` | yes |
 | `0x11ef01fc-0x11ef027f` | **NC** | eMMC write log: index + 16 x (sector, ret) | yes |
 | `0x11ef0400-0x11ef0417` | **NC** | battery gauge state `"GAUG"` | yes |
+| `0x11ef0500-0x11ef0507` | **NC** | "NuttX was running" marker (`mt3351_crash.c`) | yes |
 | `0x11f00000-0x11f1110f` | **NC** | USBDEV log (`CONFIG_MT3351_USBDEV_LOGADDR`): header, event ring at `+0x20` (512 x 8 B), text ring at `+0x1100` (`CONFIG_MT3351_USBDEV_LOGSIZE`, default 64 KB) | yes |
 | `0x11f01060-0x11f0106f` | **NC** | second-entry trap (lr, cpsr, sp, `0x5eca11ed`). Sits in a gap of the USBDEV log | yes |
 | `0x11f01080-0x11f010ff` | **NC** | `mt3351_fbdbg` record: u16 colour per step at `+0x80`, last 16 steps at `+0xc0` | yes |
 
 All of these addresses are hard-coded in about 10 files: `mt3351_timerisr.c`, `mt3351_usbcon.c`, `mt3351_fbdbg.c`,
-`mt3351_emmc.c`, `mt3351_power.c`, `mt3351_pcm.c`, `mt3351_usbdev.c` (Kconfig), `arm_nommuhead.S`,
+`mt3351_emmc.c`, `mt3351_power.c`, `mt3351_pcm.c`, `musbdev.c` (Kconfig), `arm_nommuhead.S`,
 `nuvi52_appinit.c`, the monitor `main.c`/`start.S`, `apps/examples/nuvitools/*.c`, `tools/nuvi52/fbsnap.py` and
 `baremetal/nuvi52/ramprog/gpsboot.c`. There is no central header yet.
 
@@ -189,7 +191,7 @@ All of these addresses are hard-coded in about 10 files: `mt3351_timerisr.c`, `m
   after a hang-triggered watchdog reset must live in `0x11c00000-0x11ffffff` (non-cacheable). The alternative is to
   clean the D-cache with `mt3351_dcache_clean_all()` before the reset. `up_systemreset()` does that for software
   resets. A reset caused by the keepalive watchdog after a hang does not.
-- `mt3351_fb.c` accepts the controller's layer-0 address only inside `0x11c00000..0x12000000`.
+- `nuvi_fb.c` accepts the controller's layer-0 address only inside `0x11c00000..0x12000000`.
 
 ## 4. eMMC layout and write windows
 
@@ -207,7 +209,7 @@ All of these addresses are hard-coded in about 10 files: `mt3351_timerisr.c`, `m
 
 Enforcement (`emmc_cmd()` in `mt3351_emmc.c`): the only commands the driver can ever issue are CMD13, CMD17, CMD12
 and CMD24. CMD24 returns `-EPERM` for any sector below 118784 unless `g_fwu_window` is set and the sector is inside
-13824..118775. `g_fwu_window` is set only inside `fwu_install()` while it holds the driver mutex. `/dev/mmcblk0`
+13824..118775. `g_fwu_window` is set only inside the updater (`fwu_begin()`..`fwu_end()`) while it holds the driver mutex. `/dev/mmcblk0`
 (the whole device) is always read-only. **Do not add CMD25 or other write commands, and do not widen these windows.**
 
 The `GARMIN` volume layout *(bring-up notes)*: 512-byte sectors, 8 per cluster, 4 reserved, one FAT of
@@ -254,7 +256,7 @@ python3 tools/mkupdate.py --info x.nvu
 # in-OS self-update (unit running NuttX with CONFIG_MT3351_FWUPDATE)
 tools/nuvi52/nuvid.py &                         # console logger, owns the USB console
 python3 tools/nuvi52/nuvi.py stage x.nvu        # USB-drive mode, copy to GARMIN, 'home fwu check'
-python3 tools/nuvi52/nuvi.py fwu test           # writes the copy to sectors 73824.. (harmless)
+python3 tools/nuvi52/nuvi.py fwu test           # writes the copy to sectors 96000.. (harmless)
 python3 tools/nuvi52/nuvi.py fwu install        # REAL: region 0x0e
 ```
 
@@ -283,7 +285,7 @@ python3 tools/nuvi52/nuvi.py fwu install        # REAL: region 0x0e
 | performance | `nuvi.py prof 5` (NSH `prof`, decoded with `tools/nuvi52/nuviprof.py`) |
 | unattended boot test | `CONFIG_MT3351_WDT_AUTORESET=N` + `CONFIG_MT3351_FBSNAP_SEC=M`, then `tools/nuvi52/fbsnap.py out.png` after the reset |
 | eMMC write path | write to `/dev/emmctail`. Inspect `0x11ef0100` (`EMWD`) and the write log at `0x11ef01fc` |
-| self-update | `home fwu check`, then `home fwu test` (writes 73824..), and only then `install` |
+| self-update | `home fwu check`, then `home fwu test` (writes 96000..), and only then `install` |
 
 ## 7. Board configurations (`boards/arm/mt3351/nuvi52/configs`)
 
@@ -373,12 +375,9 @@ is broken, the corner-hold loader re-flashes it (section 5, [recovery.md](recove
 
 ## 11. Known issues and technical debt
 
-1. **AUXADC critical sections vs. the GPS UART FIFO (highest-risk bug).** `ts_read()` in `mt3351_touch.c` holds
-   `enter_critical_section()` across four ADC conversions, each with a 10 ms timeout (worst case ~40 ms).
-   `adc_mv()` in `mt3351_power.c` holds it per sample (worst case ~10 ms each). The GPS RX FIFO (16 bytes) is drained
-   only from the 1 kHz tick, and at 115200 baud it overflows after ~1.4 ms without a drain. Typical conversion time
-   is unmeasured. Overruns are counted in `GPSIOC_STATS.overruns`. Fix: protect the AUXADC with a `mutex_t` (both
-   callers are kernel threads) and move GPS RX to UART1's own interrupt (IRQ 3 *(bring-up notes)*).
+1. **GPS byte loss (fixed; verified indoors, without a fix).** Touch and battery readings used to block interrupts
+   for up to ~40 ms while the 16-byte GPS FIFO overflowed. They now share a mutex, and GPS RX uses UART1's interrupt.
+   Verify with `gps`: `overruns` must stay 0 while the screen is being touched and the battery is read.
 2. The fixed RAM map (section 3) is spread over about 10 files. Add `arch/arm/src/mt3351/mt3351_rammap.h`.
 3. `nuvihome_main.c` is a 5,500-line monolith (dashboard, settings, files, viewers, paint, calibration, GPS UI, power
    menu, config I/O). Split it per screen.

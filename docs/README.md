@@ -19,6 +19,8 @@ and what must not be broken.
 | [nuvi1390.md](nuvi1390.md) | nüvi 1390 hardware: STA206x peripheral map, region 0x0e header, PMIC, BC5 audio path, GPS coprocessor overview |
 | [nuvi1390_bluetooth.md](nuvi1390_bluetooth.md) | BlueCore5: BCSP, PS keys (RAM store only), RoadTunes VM protocol, `nuvibt` |
 | [nuvi1390_gps.md](nuvi1390_gps.md) | STA2062 GPS coprocessor: boot, RPCs, measurement conversion, warm start |
+| [networking.md](networking.md) | internet over USB (ESP32) or Bluetooth, SSH, the Weather app |
+| [apps_on_drive.md](apps_on_drive.md) | 1390: loading plugins and programs from the GARMIN drive |
 
 ## Reading order for a new agent
 
@@ -42,6 +44,8 @@ and what must not be broken.
 | Change the launcher or another app | [architecture.md](architecture.md) section 5 |
 | GPS work | [nuvi52_gps.md](nuvi52_gps.md) / [nuvi1390_gps.md](nuvi1390_gps.md), host tests in [testing_and_debugging.md](testing_and_debugging.md) section 8 |
 | Bluetooth / phone (1390) | [nuvi1390_bluetooth.md](nuvi1390_bluetooth.md) |
+| Network, SSH, Weather | [networking.md](networking.md) |
+| Write an app without a new image (1390) | [apps_on_drive.md](apps_on_drive.md), [the SDK](../sdk/nuvi1390/README.md) |
 | Battery / power measurements | [testing_and_debugging.md](testing_and_debugging.md) section 9 (state duration and how to stop before starting) |
 | Validate a newly built image | [testing_and_debugging.md](testing_and_debugging.md) section 10 |
 | Parallel agents | [building.md](building.md) section 6 |

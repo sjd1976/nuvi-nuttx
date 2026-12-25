@@ -119,7 +119,7 @@ data abort):
 | `0x11200000..0x11afffff` | `/dev/fwupdate` buffer (9 MB) | `mt3351_emmc.c` |
 | `0x11c00000..0x11ffffff` | mapped non-cacheable by the MMU code | `mt3351_mmu.c` |
 | `0x11c00000` | NLOG console ring | `mt3351_usbcon.c` |
-| `0x11d40000`, `0x11d7fc00` | framebuffers (as left by the loader) | `mt3351_fb.c`, `chip.h` |
+| `0x11d40000`, `0x11d7fc00` | framebuffers (as left by the loader) | `nuvi_fb.c`, `chip.h` |
 | `0x11dd0000` | audio ring (32 KB) | `mt3351_pcm.c` |
 | `0x11e00000` | tick-sampling profiler ring | `mt3351_timerisr.c`, `nuvitools/prof_main.c` |
 | `0x11ef0000` | `STAY` marker | `nuvi52_appinit.c`, monitor `main.c` |
@@ -152,8 +152,8 @@ header: ioctl numbers are defined in each driver and repeated in the apps, or in
 
 | Node | Interface | nüvi 52 file | nüvi 1390 file |
 |---|---|---|---|
-| `/dev/console` | NSH over the monitor's vendor USB interface: the device sends `'o',0,0,0` + up to 60 text bytes per 64-byte packet on EP1 IN, accepts raw bytes on EP1 OUT | `mt3351_usbcon.c` (until `mt3351_usbdev.c` takes the MUSB over; NSH then runs on CDC/ACM, `CONFIG_NSH_USBCONSOLE`) | `sta206x_usbcon.c` |
-| `/dev/fb0` | 480x272 RGB565 framebuffer (upstream `fb_register`) | `mt3351_fb.c` | `sta206x_fb.c` |
+| `/dev/console` | NSH over the monitor's vendor USB interface: the device sends `'o',0,0,0` + up to 60 text bytes per 64-byte packet on EP1 IN, accepts raw bytes on EP1 OUT | `mt3351_usbcon.c` (until `musbdev.c` takes the MUSB over; NSH then runs on CDC/ACM, `CONFIG_NSH_USBCONSOLE`) | `sta206x_usbcon.c` |
+| `/dev/fb0` | 480x272 RGB565 framebuffer (upstream `fb_register`) | `nuvi_fb.c` (shared) | same |
 | `/dev/input0` | touchscreen (upstream upper half); `TSIOC_SETCALIB` / `TSIOC_GETCALIB` take `int32_t[6]`: `x = (c0*X + c1*Y + c2) >> 16`, `y = (c3*X + c4*Y + c5) >> 16` (X/Y raw ADC) | `mt3351_touch.c` | `sta206x_touch.c` |
 | `/dev/tsinject` | write: `t X Y [MS]` tap (default 80 ms), `s X1 Y1 X2 Y2 [MS]` swipe (default 300 ms), `d X Y` down, `m X Y` move, `u [X Y]` up | `mt3351_touch.c` | `sta206x_touch.c` |
 | `/dev/backlight` | read: level `0..100`; write: a number, `off`, `on` | `mt3351_backlight.c` | `sta206x_backlight.c`; also `lcdoff` / `lcdon` (LCD controller power) |
@@ -247,7 +247,7 @@ converts measurement blocks in `gps_sta_meas.c` and keeps warm-start state in `g
 
 - Home screen: clock/date/GPS state, tiles GPS (if built), Phone (if `nuvibt`), Apps, Settings.
 - Apps: Paint, Files, LVGL demo, Power test.
-- Settings pages: Display, Sound, GPS, Touch (Calibrate), Storage (USB drive, Update), Battery, About.
+- Settings pages: Display, Sound, GPS, Network, Touch (Calibrate), Storage (USB drive, Update), Battery, About.
 - Power key: short press = screen off/on; long press = power menu (Power off, Screen off, Restart, Cancel).
 - Update (Settings -> Storage): shown only if `fwu_find()` finds a valid header in `/mnt/garmin/FWU_FILE` or
   `/mnt/sd/FWU_FILE`; refuses to start without external power; on success renames the file to `.nvu.done` and
@@ -289,3 +289,18 @@ sectors (skipping identical ones), writes sector 0 last and reads everything bac
 1390 crash/hang path (`sta206x_crash.c`, `CONFIG_STA206X_WDOG`): an assert/panic copies the console tail into the
 crash record and boots region 0x0e from flash like `reboot 9`; an 8 s SP805 watchdog in interrupt-only mode (FIQ,
 never its reset output) does the same for hangs. The next boot appends the record to `/mnt/garmin/crash.txt`.
+
+## Drivers shared by both units
+
+These live in `nuttx/arch/arm/src/common/`. A fix there reaches both units, so build and test both.
+
+| File | What | What stays per chip |
+|---|---|---|
+| `musbdev.c`, `musbdev_regs.h` | USB device controller driver | `musbdev_port.h`: base address, IRQ, timer, endpoint and FIFO sizes |
+| `nuvi_fwupdate.c` | `/dev/fwupdate`: file checks, install steps, status | `struct nuvi_fwu_ops_s` in `mt3351_emmc.c` / `sta206x_mnand.c`: sector access, **the write window**, the boot loader's image check |
+| `nuvi_crash.c` | crash record, `/dev/crash`, `/mnt/garmin/crash.txt` | `mt3351_crash.c` / `sta206x_crash.c`: how hangs are caught and how the unit restarts |
+| `nuvi_touch.c` | touch polling, lift-off filter, calibration, `/dev/input0`, `/dev/tsinject` | `mt3351_touch.c` / `sta206x_touch.c`: reading the panel |
+| `nuvi_fb.c` | `/dev/fb0` | `NUVI_FB_*` in `chip.h` |
+
+`tools/fwupdate_test/run.sh OUTDIR` runs the update code on the PC with both units' settings, a simulated card, injected
+read/write faults and damaged files. Run it after every change to `nuvi_fwupdate.c` or to a unit's `g_fwu_ops`.

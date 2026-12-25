@@ -132,7 +132,7 @@ Implemented in `mt3351_emmc.c` (`CONFIG_MT3351_FWUPDATE`) and `sta206x_mnand.c` 
 | | nüvi 52 | nüvi 1390 |
 |---|---|---|
 | region 0x0e sectors | 13824..118775 | `0x2600..0xa5ff` |
-| `FWU_TEST` target | 73824.. (unused part of the region) | `0x8600..` (+12 MB, beyond the stock image) |
+| `FWU_TEST` target | 96000.. (unused part of the region) | `0x8600..` (+12 MB, beyond the stock image) |
 | max file | 9 MB buffer (the test area limits the image to ~22 MB anyway) | 4 MB |
 
 ## 6. nüvi 1390: `tools/nuvi1390/nuvupdate1390.py`
