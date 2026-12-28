@@ -1,28 +1,34 @@
 # nuvi-nuttx
 
-Two old Garmin car GPS units, a **nüvi 52** and a **nüvi 1390**, given a second life: their Garmin software is
+Four old Garmin car GPS units, the **nüvi 52, 1390, 350 and 200**, given a second life: their Garmin software is
 replaced by the open-source real-time OS [Apache NuttX](https://nuttx.apache.org/) with an
 [LVGL](https://lvgl.io/) touch interface written from scratch.
 
 ![nüvi 52 (left, GPS simulator) and nüvi 1390 (right) running the same NuttX + LVGL launcher](docs/images/nuvi52_nuvi1390_launcher.jpg)
 
-The two units have completely different chips inside (MediaTek on the 52, ST on the 1390) but run the same OS,
-the same launcher and the same GPS position solver. Garmin's own recovery loader is never touched, so a unit
-can always be put back to stock.
+The units have three completely different chips inside (MediaTek in the 52, ST in the 1390, TI OMAP in the 350 and 200)
+but run the same OS, the same launcher and the same apps. Garmin's own recovery loader is never touched on the 52 and
+1390, so a unit can always be put back to stock. The 350 and 200 run from an SD card and nothing is written to them:
+take the card out and Garmin's software is back.
 
 ## What works
 
-| | nüvi 52 | nüvi 1390 |
-|---|---|---|
-| Touch screen launcher (clock, settings, paint, file browser) | yes | yes |
-| GPS position from the built-in receiver | yes | yes |
-| Hands-free phone calls over Bluetooth | no (the 52 has no Bluetooth hardware) | yes: answer, reject, mute; dial-out from the screen and phonebook not yet |
-| Sound | yes | yes |
-| Battery gauge, charging, power off | yes | yes |
-| Internet, for the Weather app and clock sync | yes, over USB through a small ESP32-S3 board | yes, over USB (ESP32-S3) or Bluetooth |
-| Shows up as a USB drive on a PC | yes | yes |
-| Updates itself from a file copied onto the unit | yes | yes |
-| Turn-by-turn navigation / maps | no | no |
+| | nüvi 52 | nüvi 1390 | nüvi 350 | nüvi 200 |
+|---|---|---|---|---|
+| Runs from | flash | flash | SD card | SD card |
+| Launcher: clock, settings, Paint, file browser | yes | yes | yes | yes |
+| Music player (MP3) | yes | yes | yes | yes |
+| Weather, Webcams from around the world | yes | yes | yes | yes |
+| Internet | USB (ESP32-S3) | USB (ESP32-S3) or Bluetooth (Android phone or PC) | USB (ESP32-S3) | USB (ESP32-S3) |
+| GPS position from the built-in receiver | yes | yes | yes | not confirmed yet |
+| Hands-free calls over Bluetooth | no hardware | answer, reject, mute; no dial-out or phonebook yet | no hardware | no hardware |
+| Battery reading | yes | yes | yes | rough |
+| Shows up as a USB drive on a PC | yes | yes | no | no |
+| Restarts by itself after a crash and keeps a report | yes | yes | yes | yes |
+| Turn-by-turn navigation / maps | no | no | no | no |
+
+"USB (ESP32-S3)" means a small ESP32-S3 board that connects the unit to Wi-Fi. On the 1390, the
+[Android app](tools/android/nuvi-bt-proxy/README.md) shares the phone's connection over Bluetooth instead.
 
 This is a hobby project for hardware you own. It is not a replacement navigator, it does not touch map
 licensing, and it does not include any Garmin, MediaTek, ST or CSR firmware: the few coprocessor files the GPS
@@ -30,9 +36,9 @@ and Bluetooth chips need are extracted on your own machine from Garmin's officia
 
 ## Before you try it: the risks
 
-- **This replaces the software on your unit.** Back up the unit's GARMIN USB drive first. Going back to stock
+- **On the 52 and 1390, this replaces the software on your unit.** Back up the unit's GARMIN USB drive first. Going back to stock
   firmware is possible and documented in [docs/recovery.md](docs/recovery.md).
-- **Only one flash area is ever written**, the same one Garmin's own updater replaces. The tools refuse every
+- **Only one flash area is ever written** on those two, the same one Garmin's own updater replaces. The tools refuse every
   other area, check that both the image and the connected unit are the right model, and only do a dry run unless
   told otherwise. Writing a wrong area could make a unit unrecoverable; those guards exist to prevent exactly that.
 - **The first install needs a Linux PC, a USB cable** and some comfort with a terminal.
@@ -56,6 +62,7 @@ If you prefer to drive it by hand, the same docs are the manual:
 | get back to stock | [docs/recovery.md](docs/recovery.md) |
 | nüvi 52 hardware and drivers | [docs/nuvi52.md](docs/nuvi52.md), [docs/nuvi52_drivers.md](docs/nuvi52_drivers.md), [docs/nuvi52_gps.md](docs/nuvi52_gps.md) |
 | nüvi 1390 hardware, Bluetooth, GPS | [docs/nuvi1390.md](docs/nuvi1390.md), [docs/nuvi1390_bluetooth.md](docs/nuvi1390_bluetooth.md), [docs/nuvi1390_gps.md](docs/nuvi1390_gps.md) |
+| nüvi 350 and 200: hardware, SD card setup, open points | [docs/nuvi350_200.md](docs/nuvi350_200.md) |
 
 ### Screenshots
 
@@ -70,11 +77,16 @@ If you prefer to drive it by hand, the same docs are the manual:
 
 ## Repository at a glance
 
-- `nuttx/`, `apps/`: NuttX and NuttX-apps forks (submodules, branch `nuvi`) with the two chip ports, the board
+- `nuttx/`, `apps/`: NuttX and NuttX-apps forks (submodules, branch `nuvi`) with the three chip ports, the board
   support and the apps (launcher, GPS, Bluetooth, Weather).
 - `baremetal/`: small boot monitors that start NuttX and offer a USB debug link.
 - `tools/`: host tools (USB monitor client, update packager, blob extractor, per-unit flashers).
 - `docs/`: the documentation.
+
+## Thanks
+
+Starting a program from the SD card on the 350, and several of its hardware facts, were first worked out in
+[garmin-nuvi-lab](https://github.com/AZ0228/garmin-nuvi-lab). No code was taken from it.
 
 ## License
 

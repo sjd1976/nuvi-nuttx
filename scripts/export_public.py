@@ -389,6 +389,8 @@ def scrub(out):
     extra = os.path.join(DEV, "private", "scrub_extra.txt")
     if os.path.isfile(extra):
         cmd += ["--extra-patterns", extra]
+    if os.path.isfile(HOLD_FILE):
+        cmd += ["--hold-paths", HOLD_FILE]
     run(cmd, cwd=out)
 
 

@@ -9,8 +9,8 @@
 #include <nuttx/config.h>
 #include <stdlib.h>
 
-#if !defined(CONFIG_ARCH_BOARD_NUVI1390) || !defined(CONFIG_NUVI1390_SYMTAB)
-#  error "NUTTX_DIR must be configured for nuvi1390:home (ABI structs like pthread_mutex_t depend on config.h)"
+#ifndef CONFIG_NUVI_SYMTAB
+#  error "NUTTX_DIR must be configured for the unit: nuvi1390:home or nuvi52:usbdrive (ABI structs like pthread_mutex_t depend on config.h)"
 #endif
 
 extern int main(int argc, char *argv[]);

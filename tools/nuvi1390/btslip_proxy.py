@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """btslip_proxy.py - Userspace SLIP router/NAT + SSH port-forward over BT SPP.
 
-Bridges a Garmin nuvi 1390 running NuttX SLIP (sl0 over /dev/btspp) to the
-host network without slattach, iptables, or sudo:
+Bridges a Garmin nuvi running NuttX SLIP (1390: sl0 over /dev/btspp; or the
+USB cable, --usb) to the host network without slattach, iptables, or sudo:
   - Replies to ICMP echo requests (ping 10.0.0.1) and optionally sends --ping
   - NATs outbound UDP (DNS, NTP, etc.) through host SOCK_DGRAM sockets
   - Proxies outbound TCP (HTTP wget, APIs, etc.) through host SOCK_STREAM sockets
@@ -17,6 +17,8 @@ import argparse
 import base64
 import errno
 import hashlib
+import http.client
+import http.server
 import ipaddress
 import os
 import secrets
@@ -25,7 +27,10 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -256,6 +261,46 @@ def seq_gt(a: int, b: int) -> bool:
     return seq_lt(b, a)
 
 
+# The unit has no TLS.  Like the ESP32 bridge, answer
+# http://10.0.1.1/get?https://... with the body of that page.
+
+RELAY_ADDR = ("10.0.1.1", 80)
+RELAY_MAX = 4 << 20
+_relay = None
+
+
+class RelayHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if not self.path.startswith("/get?https://"):
+            self.send_error(404)
+            return
+        try:
+            req = urllib.request.Request(self.path[5:], headers={"User-Agent": "nuvi-bridge"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                status, body = r.status, r.read(RELAY_MAX)
+        except urllib.error.HTTPError as e:
+            status, body = e.code, b""
+        except (OSError, ValueError, http.client.HTTPException):
+            status, body = 502, b""
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def relay_address() -> Tuple[str, int]:
+    global _relay
+    if _relay is None:
+        _relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RelayHandler)
+        _relay.daemon_threads = True
+        threading.Thread(target=_relay.serve_forever, daemon=True).start()
+    return _relay.server_address
+
+
 class StreamLink:
     """Thin wrapper around a non-blocking RFCOMM socket or serial port."""
 
@@ -340,6 +385,80 @@ class StreamLink:
             except Exception:
                 pass
             self.ser = None
+
+
+class UsbLink:
+    """The network link beside the USB console (docs/networking.md), as the
+    ESP32 bridge does it.  Console text goes to stdout; console() sends input."""
+
+    ALIVE_SEC = 1.0      # nothing is sent unless the nuvi announced itself
+    BEAT_SEC = 0.5       # an empty packet keeps the link up when idle
+
+    def __init__(self, pid: int, echo: bool = True):
+        import usb.core  # type: ignore
+        import usb.util  # type: ignore
+
+        self.usb = usb
+        self.dev = usb.core.find(idVendor=0x1209, idProduct=pid)
+        if self.dev is None:
+            raise ConnectionError(f"no nuvi 1209:{pid:04x} on USB")
+        usb.util.claim_interface(self.dev, 0)
+        self.echo = echo
+        self.text = ""
+        self.tx_buf = bytearray()
+        self.seen = 0.0
+        self.last_tx = 0.0
+
+    def fileno(self) -> Optional[int]:
+        return None
+
+    def read(self) -> bytes:
+        out = bytearray()
+        for _ in range(32):
+            try:
+                p = bytes(self.dev.read(0x81, 64, timeout=2))
+            except self.usb.core.USBTimeoutError:
+                break
+            if len(p) >= 4 and p[0] == 0x6E and p[1] == len(p) - 4:      # 'n'
+                self.seen = time.monotonic()
+                out += p[4:]
+            elif p[:1] == b"o":
+                t = p[4:].decode("latin-1")
+                self.text += t
+                if self.echo:
+                    print(t, end="", flush=True)
+        return bytes(out)
+
+    def enqueue(self, data: bytes) -> None:
+        self.tx_buf.extend(data)
+
+    def has_pending(self) -> bool:
+        return len(self.tx_buf) > 0
+
+    def flush(self, now: float) -> float:
+        if now - self.seen > self.ALIVE_SEC:
+            self.tx_buf.clear()
+            return 0.0
+        for _ in range(16):
+            if not self.tx_buf and now - self.last_tx < self.BEAT_SEC:
+                break
+            chunk = bytes(self.tx_buf[:60])
+            try:
+                self.dev.write(1, bytes((0xF5, len(chunk), 1, 0x5A)) + chunk, timeout=1000)
+            except self.usb.core.USBTimeoutError:
+                return 0.01
+            del self.tx_buf[:len(chunk)]
+            self.last_tx = now
+        return 0.001 if self.tx_buf else 0.0
+
+    def console(self, line: str) -> None:
+        """At most 3 bytes a packet: the USB loader ignores those."""
+        b = line.encode() + b"\n"
+        for i in range(0, len(b), 3):
+            self.dev.write(1, b[i:i + 3], timeout=1000)
+
+    def close(self) -> None:
+        self.usb.util.dispose_resources(self.dev)
 
 
 @dataclass
@@ -756,7 +875,8 @@ class SlipProxy:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setblocking(False)
         try:
-            err = sock.connect_ex((dst_str, dport))
+            to = relay_address() if (dst_str, dport) == RELAY_ADDR else (dst_str, dport)
+            err = sock.connect_ex(to)
         except OSError as e:
             sock.close()
             self.send_tcp_rst(dst_ip, dport, sport, 0, (peer_seq + 1) & 0xFFFFFFFF, True)
@@ -1014,6 +1134,8 @@ def main() -> int:
     ap.add_argument("--bt-addr", help="Bluetooth MAC address of RoadTunes (RFCOMM)")
     ap.add_argument("--channel", type=int, default=3, help="RFCOMM channel (default: 3 = RoadTunes Dev B)")
     ap.add_argument("--serial", help="Serial device fallback (e.g. /dev/rfcomm0)")
+    ap.add_argument("--usb", metavar="PID", type=lambda v: int(v, 16),
+                    help="USB cable: product ID 0002 (1390) or 0004 (350, 200); uses 10.0.1.1/10.0.1.2")
     ap.add_argument("--baud", type=int, default=115200, help="Serial baud rate")
     ap.add_argument("--local-ip", default="10.0.0.1", help="Proxy gateway IP (default: 10.0.0.1)")
     ap.add_argument("--peer-ip", default="10.0.0.2", help="nuvi 1390 SLIP IP (default: 10.0.0.2)")
@@ -1044,12 +1166,17 @@ def main() -> int:
             return 2
         return 0
 
-    if not args.bt_addr and not args.serial:
-        ap.error("provide --bt-addr or --serial (or --mkpasswd)")
+    if not args.bt_addr and not args.serial and args.usb is None:
+        ap.error("provide --bt-addr, --serial or --usb (or --mkpasswd)")
 
     dns_server = detect_system_dns() if args.dns_server == "auto" else (args.dns_server or None)
     ssh_listen = parse_host_port(args.ssh_listen) if args.ssh_listen else None
-    link = StreamLink(args.bt_addr, args.channel, args.serial, args.baud)
+    if args.usb is not None:
+        if args.local_ip == "10.0.0.1" and args.peer_ip == "10.0.0.2":
+            args.local_ip, args.peer_ip = "10.0.1.1", "10.0.1.2"
+        link = UsbLink(args.usb)
+    else:
+        link = StreamLink(args.bt_addr, args.channel, args.serial, args.baud)
     print(f"[proxy] connected (peer={args.peer_ip}, gw={args.local_ip}, dns={dns_server or 'direct'})", flush=True)
     proxy = SlipProxy(link, args.local_ip, args.peer_ip, ssh_listen, args.ping, args.verbose, dns_server=dns_server)
 

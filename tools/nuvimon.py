@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""nuvimon — host side of the bare-metal USB debug monitors of both units.
+"""nuvimon — host side of the bare-metal USB debug monitors.
 nuvi 52 monitor = USB 1209:0001 (RAM window 0x10800000-0x117fffff), nuvi 1390 m5 monitor =
-USB 1209:0002 (RAM window 0x01000000-0x03dfffff). --device 52|1390|auto (default auto, or
-NUVIMON_DEVICE) picks the profile by USB PID. Commands on bulk OUT 0x01, replies, heartbeats
-and program output on bulk IN 0x81.
+USB 1209:0002 (RAM window 0x01000000-0x03dfffff), nuvi 350 p1 = USB 1209:0004 (RAM window
+0x10100000-0x11efffff). --device 52|1390|350|auto (default auto, or NUVIMON_DEVICE)
+picks the profile by USB PID. Commands on bulk OUT 0x01, replies, heartbeats and program output on bulk IN 0x81.
 
   nuvimon.py version
   nuvimon.py peek 0x80130020 [0x80130024 ...]
@@ -36,7 +36,7 @@ KNOWN = [  # (lo, hi, what) — regions the loader / stock firmware are known to
     (0x80060000, 0x80062000, "PMU/analog + GPIO?"), (0x80100100, 0x80101000, "USB PHY/extras"),
     (0x80130000, 0x80131000, "LCD controller"),
 ]
-# Device profiles: --device 52|1390|auto (or NUVIMON_DEVICE=52|1390; default auto-detects USB PID).
+# Device profiles: --device 52|1390|350|auto (or NUVIMON_DEVICE=...; default auto-detects USB PID).
 DEVICE = os.environ.get("NUVIMON_DEVICE", "auto")
 RAMWIN = (0x10800000, 0x11800000)
 TIMER_HZ = 914100
@@ -48,28 +48,39 @@ KNOWN_1390 = [
     (0x10200100, 0x10201000, "USB glue/extras"),
 ]
 
+KNOWN_350 = [
+    (0x10000000, 0x12000000, "RAM (32 MB)"),
+    (0xfffb0000, 0xfffb4000, "OMAP public peripherals / OTG"), (0xfffb4800, 0xfffc0000, "OMAP public peripherals"),
+    (0xfffe0000, 0xffff0000, "OMAP private peripherals: interrupts, clocks, DMA, LCD"),
+]
+PIDS = {"52": 0x0001, "1390": 0x0002, "350": 0x0004}
+
 
 def select_device(choice):
     global DEVICE, PID, RAMWIN, TIMER_HZ, KNOWN
     if choice == "auto":
-        d52 = usb.core.find(idVendor=VID, idProduct=0x0001)
-        d1390 = usb.core.find(idVendor=VID, idProduct=0x0002)
-        if d52 and d1390:
-            sys.exit("nuvimon: both 1209:0001 (52) and 1209:0002 (1390) are connected; pass --device 52|1390")
-        choice = "1390" if d1390 else "52"
+        found = [k for k, p in PIDS.items() if usb.core.find(idVendor=VID, idProduct=p)]
+        if len(found) > 1:
+            sys.exit(f"nuvimon: several units are connected ({', '.join(found)}); pass --device")
+        choice = found[0] if found else "52"
     DEVICE = choice
     if DEVICE == "1390":
         PID = 0x0002
         RAMWIN = (0x01000000, 0x03e00000)
         TIMER_HZ = 3250000
         KNOWN = KNOWN_1390
+    elif DEVICE == "350":
+        PID = 0x0004
+        RAMWIN = (0x10100000, 0x11f00000)
+        TIMER_HZ = 32768
+        KNOWN = KNOWN_350
     elif DEVICE == "52":
         PID = 0x0001
         RAMWIN = (0x10800000, 0x11800000)
         TIMER_HZ = 914100
         KNOWN = KNOWN_52
     else:
-        sys.exit(f"nuvimon: unknown device {DEVICE!r} (52, 1390, or auto)")
+        sys.exit(f"nuvimon: unknown device {DEVICE!r} (52, 1390, 350, or auto)")
 ST = {0: "ok", 1: "refused (MUSB window)", 2: "bad alignment/width", 3: "bad length", 5: "DATA ABORT (unmapped address, caught)"}
 
 def region(a):
@@ -124,7 +135,7 @@ def main():
     ap.add_argument("--interval", type=float, default=0.25)
     ap.add_argument("--count", type=int, default=40)
     ap.add_argument("--seconds", type=float, default=10, help="heartbeat/run/nsh: how long to listen (default 10 s)")
-    ap.add_argument("--device", choices=["52", "1390", "auto"], default=DEVICE, help="target model (default: auto-detect USB PID)")
+    ap.add_argument("--device", choices=["52", "1390", "350", "auto"], default=DEVICE, help="target model (default: auto-detect USB PID)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--addr", type=lambda x: int(x, 0), default=None)
     ap.add_argument("--send", action="append", default=[], help="run: after --send-after s, type these lines into the console (repeatable)")

@@ -1,7 +1,9 @@
-# Apps from files on the GARMIN drive (1390)
+# Apps from files on the GARMIN drive (all units)
 
-The 1390's `home` build can load programs from its drive, without a new firmware image. Building and copying them:
-[sdk/nuvi1390/README.md](../sdk/nuvi1390/README.md). The 52's builds do not have this.
+All launcher builds can load programs from their drive, without a new firmware image. Building and copying them:
+[sdk/nuvi1390/README.md](../sdk/nuvi1390/README.md). On the 350 and 200 the SD card (`/mnt/sd`) takes the place of the drive.
+Programs are built against the `NUTTX_DIR` of the unit they are for. A missing symbol shows as `command not found`: add it
+to `nuttx/arch/arm/src/common/nuvi_exports.c`.
 
 | | Screen plugin | Standalone program |
 |---|---|---|
@@ -19,7 +21,7 @@ My Apps lists at most 24 files and skips anything that is not an ELF file or sta
   `posix_spawn()`.
 - Loaded code can call the global functions that are in the unit's image: `nuttx/tools/mksymtab_elf.py` builds the table
   during the kernel link. If loading fails because a function is missing, it was not linked in: add it to
-  `nuttx/boards/arm/sta206x/nuvi1390/src/nuvi1390_exports.c` (`CONFIG_NUVI1390_SYMTAB`) and build a new image.
+  `nuttx/arch/arm/src/common/nuvi_exports.c` (`CONFIG_NUVI_SYMTAB`) and build a new image.
 - A plugin exports `nuvi_plugin_info()`, which returns a `struct nuvi_plugin_info_s`
   (`apps/examples/nuvihome/nuvi_plugin.h`): ABI version, name, colour, and the functions `build` and `destroy`. `build`
   gets the screen and a small table of launcher functions.

@@ -6,6 +6,8 @@
  *
  * Nothing is sent unless the nuvi announced itself within the last second.
  */
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -233,18 +235,91 @@ static void nif_start(void *arg)
 /* Update for the nuvi: an .nvu written to this chip's flash at NVU_ADDR
  * (esptool write_flash 0x400000 X.nvu) is served to the nuvi, and only to it,
  * as http://10.0.1.1/.  On the nuvi: wget it, then `home fwu check|install`.
+ * Also serves the card image of a 350 or 200 (NUTTX.IMG, NUVI200.IMG).
  */
 #define NVU_ADDR 0x400000
 #define NVU_MAX  0x800000
 
+/* http://10.0.1.1/get?https://...  The nuvi has no TLS: fetch it here and pass
+ * the body on.  The connection is kept for the next picture of that server.
+ */
+
+struct relay { int fd; bool head, dead; };
+
+static bool send_all(int fd, const void *p, size_t n)
+{
+  for (size_t done = 0; done < n; )
+    {
+      int r = send(fd, (const char *)p + done, n - done, 0);
+      if (r <= 0) return false;
+      done += r;
+    }
+  return true;
+}
+
+static void relay_head(struct relay *r, int status)
+{
+  char h[96];
+  int n = snprintf(h, sizeof(h), "HTTP/1.0 %d Relay\r\nConnection: close\r\n\r\n", status);
+  r->head = true;
+  if (!send_all(r->fd, h, n)) r->dead = true;
+}
+
+static esp_err_t relay_event(esp_http_client_event_t *e)
+{
+  struct relay *r = e->user_data;
+  if (e->event_id != HTTP_EVENT_ON_DATA || !r || r->dead) return r && r->dead ? ESP_FAIL : ESP_OK;
+  int st = esp_http_client_get_status_code(e->client);
+  if (st >= 300 && st < 400) return ESP_OK;      /* followed by the client */
+  if (!r->head) relay_head(r, st);
+  if (!r->dead && !send_all(r->fd, e->data, e->data_len)) r->dead = true;
+  return r->dead ? ESP_FAIL : ESP_OK;
+}
+
+static void relay_send(int fd, char *url)
+{
+  static esp_http_client_handle_t c;
+  struct relay r = { .fd = fd };
+  esp_err_t err = ESP_FAIL;
+  for (int go = 0; go < 2 && err != ESP_OK && !r.head && !r.dead; go++)
+    {
+      if (!c)
+        {
+          esp_http_client_config_t cfg = { .url = url, .event_handler = relay_event, .timeout_ms = 10000,
+                                           .crt_bundle_attach = esp_crt_bundle_attach, .keep_alive_enable = true,
+                                           .buffer_size = 2048, .buffer_size_tx = 1024 };
+          c = esp_http_client_init(&cfg);
+          if (!c) break;
+        }
+      esp_http_client_set_user_data(c, &r);
+      err = esp_http_client_set_url(c, url);
+      if (err == ESP_OK) err = esp_http_client_perform(c);
+      if (err != ESP_OK) { esp_http_client_cleanup(c); c = NULL; }
+    }
+  if (c) esp_http_client_set_user_data(c, NULL);
+  if (!r.head && !r.dead) relay_head(&r, 502);
+}
+
 static void nvu_send(int fd)
 {
   static uint8_t buf[1024];
-  uint8_t h[64];
+  uint8_t h[64] = { 0 };
   uint32_t len = 0;
   if (esp_flash_read(NULL, h, NVU_ADDR, sizeof(h)) == ESP_OK && !memcmp(h, "NUVIUPD1", 8))
     len = (h[16] | h[17] << 8 | h[18] << 16 | (uint32_t)h[19] << 24) + sizeof(h);
-  if (recv(fd, buf, sizeof(buf), 0) <= 0) return;
+  else if (!memcmp(h, "NV200IMG", 8) || !memcmp(h, "NV530IMG", 8))
+    len = (h[8] | h[9] << 8 | h[10] << 16 | (uint32_t)h[11] << 24) + 512;
+  int got = recv(fd, buf, sizeof(buf) - 1, 0);
+  if (got <= 0) return;
+  buf[got] = 0;
+  if (!strncmp((char *)buf, "GET /get?http", 13))
+    {
+      static char url[512];
+      strlcpy(url, (char *)buf + 9, sizeof(url));
+      url[strcspn(url, " \r\n")] = 0;
+      relay_send(fd, url);
+      return;
+    }
   bool ok = len > sizeof(h) && len <= NVU_MAX;
   int n = snprintf((char *)buf, sizeof(buf), "HTTP/1.0 %s\r\nContent-Length: %lu\r\n"
                    "Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
@@ -294,5 +369,5 @@ void usbnet_start(void)
   assert(s_txq);
   ESP_ERROR_CHECK(tcpip_callback(nif_start, NULL) == ERR_OK ? ESP_OK : ESP_FAIL);
   xTaskCreate(tx_task, "usbnet", 3072, NULL, 7, NULL);
-  xTaskCreate(nvu_task, "nvu", 4096, NULL, 4, NULL);
+  xTaskCreate(nvu_task, "nvu", 10240, NULL, 4, NULL);
 }

@@ -66,6 +66,7 @@ arm-none-eabi-objcopy -O binary nuttx/nuttx nuttx/nuttx.bin
 | `nuvi1390:usbdrive` | `nuvinit_main` | older variant: composite CDC/ACM + MSC, no GPS/BT |
 | `nuvi1390:lvgl` | `nsh_main` | LVGL + writable GARMIN + `/dev/fwupdate`, no GPS/BT |
 | `nuvi1390:nsh` | `nsh_main` | minimal NSH + framebuffer + PMIC drivers |
+| `nuvi350:home`, `nuvi200:home` | `nuvinit_main` | launcher for the nüvi 350 / 200, RAM only; `tools/nuvi350/mksdimg.py nuttx.bin FOLDER` makes `NUTTX.IMG` / `NUVI200.IMG` for the SD card. A build for one refuses to run on the other |
 
 Check which board a `nuttx.bin` belongs to before bundling it (`grep CONFIG_ARCH_BOARD= nuttx/.config`). Neither
 bundler can tell: the 52 monitor Makefile even picks `nuttx/nuttx.bin` up by default.
@@ -161,3 +162,19 @@ git -C nuttx merge wt/NAME; git -C apps merge wt/NAME; git merge wt/NAME   # the
 | The 52 monitor bundles whatever `nuttx/nuttx.bin` is there | check `CONFIG_ARCH_BOARD` before `make -C baremetal/nuvi52/monitor` |
 | `apps/examples/nuvitools` builds on the 1390 if enabled | its addresses are 52-only; the Kconfig has no board dependency |
 | The first image built from a new tree must go through check/test mode on the unit and be watched | see the validation checklist in [testing_and_debugging.md](testing_and_debugging.md) |
+
+## 8. Shared settings, and adding a device
+
+The launcher builds take their common settings from one place, so that a feature added once reaches every device:
+
+| File in `nuttx/boards/arm/common/nuvi/` | Used by |
+|---|---|
+| `launcher.config` | 1390 `home`, 52 `usbdrive`, 350 `home`, 200 `home` |
+| `omap16xx.config` (includes the one above) | 350 and 200 |
+
+- A new device's `defconfig` starts with `#include "../../../../common/nuvi/launcher.config"` and adds only what its
+  hardware needs. The path is relative to the configuration's folder, also inside a shared file.
+- A feature or size that all devices should get goes into the shared file, not into one `defconfig`.
+- `python3 tools/config_gaps.py` lists what one device has and another lacks without a known reason (`-a`: also the known
+  ones, with the reason). Run it after every change to the settings.
+- `make savedefconfig` writes all settings out again. Copy only the lines you want by hand.

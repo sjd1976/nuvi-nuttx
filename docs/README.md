@@ -1,7 +1,7 @@
 # Documentation index
 
 Docs for coding agents and embedded developers working on the NuttX ports for the Garmin nüvi 52 (MediaTek
-MT3351) and nüvi 1390 (ST STA206x + CSR BlueCore5). The code is the source of truth; these pages say where to look
+MT3351), nüvi 1390 (ST STA206x + CSR BlueCore5), nüvi 350 and nüvi 200 (TI OMAP16xx). The code is the source of truth; these pages say where to look
 and what must not be broken.
 
 ## Files
@@ -19,6 +19,7 @@ and what must not be broken.
 | [nuvi1390.md](nuvi1390.md) | nüvi 1390 hardware: STA206x peripheral map, region 0x0e header, PMIC, BC5 audio path, GPS coprocessor overview |
 | [nuvi1390_bluetooth.md](nuvi1390_bluetooth.md) | BlueCore5: BCSP, PS keys (RAM store only), RoadTunes VM protocol, `nuvibt` |
 | [nuvi1390_gps.md](nuvi1390_gps.md) | STA2062 GPS coprocessor: boot, RPCs, measurement conversion, warm start |
+| [nuvi350_200.md](nuvi350_200.md) | nüvi 350 and 200: hardware, start from the SD card, preparing the card, open points |
 | [networking.md](networking.md) | internet over USB (ESP32) or Bluetooth, SSH, the Weather app |
 | [apps_on_drive.md](apps_on_drive.md) | 1390: loading plugins and programs from the GARMIN drive |
 
@@ -53,7 +54,7 @@ and what must not be broken.
 ## Conventions
 
 - Paths are repo-relative. `nuttx/` and `apps/` are submodules on branch `nuvi`.
-- "52" = nüvi 52 (HWID 1613), "1390" = nüvi 1390 (HWID 972). Region `0x0e` = Garmin's System Software region, the
+- "52" = nüvi 52 (HWID 1613), "1390" = nüvi 1390 (HWID 972), "350" = HWID 476, "200" = HWID 660 (both RAM only). Region `0x0e` = Garmin's System Software region, the
   only one this project writes.
 - Addresses in these docs are SoC registers or RAM locations; nothing here refers to locations inside Garmin's
   firmware.

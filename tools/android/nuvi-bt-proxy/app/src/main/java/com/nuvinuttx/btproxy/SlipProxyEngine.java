@@ -105,6 +105,7 @@ public class SlipProxyEngine {
 
     private Selector selector;
     private ServerSocketChannel sshServer;
+    private HttpsRelay httpsRelay;
     private final Map<FlowKey, UdpEntry> udpMap = new HashMap<>();
     private final Map<FlowKey, TcpConn> tcpMap = new HashMap<>();
 
@@ -348,6 +349,10 @@ public class SlipProxyEngine {
             }
             for (UdpEntry u : new ArrayList<>(udpMap.values())) {
                 closeUdp(u);
+            }
+            if (httpsRelay != null) {
+                httpsRelay.close();
+                httpsRelay = null;
             }
             if (sshServer != null) {
                 try {
@@ -679,7 +684,14 @@ public class SlipProxyEngine {
         try {
             SocketChannel ch = SocketChannel.open();
             ch.configureBlocking(false);
-            boolean immediate = ch.connect(new InetSocketAddress(dstStr, key.remotePort));
+            InetSocketAddress to = new InetSocketAddress(dstStr, key.remotePort);
+            if (key.remotePort == HttpsRelay.PORT && dstStr.equals(HttpsRelay.IP)) {
+                if (httpsRelay == null) {
+                    httpsRelay = new HttpsRelay();
+                }
+                to = httpsRelay.address();
+            }
+            boolean immediate = ch.connect(to);
             SelectionKey sk = ch.register(selector, immediate ? 0 : SelectionKey.OP_CONNECT);
             long isn = rng.nextInt(0x7FFFFFFF);
             TcpConn c = new TcpConn(

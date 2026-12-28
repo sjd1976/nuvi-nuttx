@@ -29,7 +29,9 @@ SKIP_DIRS = {".git", "private", "blobs", "firmware", "captures", "staging", "__p
 # Gitignored private local context for coding agents (never committed): not part of the public tree.
 SKIP_FILES = {"CLAUDE.local.md", "GEMINI.md"}
 STRICT_FORBIDDEN_DIRS = {"private", "blobs", "firmware", "captures", "staging", "docs/agents"}
-STRICT_FORBIDDEN_FILES = {"CLAUDE.local.md", "GEMINI.md", "CLAUDE.md", "AGENTS.md"}
+STRICT_FORBIDDEN_FILES = {"CLAUDE.local.md", "GEMINI.md", "CLAUDE.md", "AGENTS.md", "BLOG_POST.md"}
+HELD_REF_EXEMPT_FILES = {".gitignore", "scripts/export_public.py", "scripts/scrub_check.py", "scripts/wt.sh"}
+BASE_HELD_REFS = ["CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", "GEMINI.md", "BLOG_POST.md", "docs/agents"]
 
 GENERIC_TEXT_PATTERNS = [
     ("local home path", re.compile(r"/home/[a-z0-9_-]+", re.I)),
@@ -38,6 +40,7 @@ GENERIC_TEXT_PATTERNS = [
     ("Garmin BT OUI address", re.compile(r"\b(?:00:05:4[fF]|10:[cC]6:[fF][cC]):[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\b")),
     ("local scratchpad path", re.compile(r"/tmp/claude-")),
     ("AI session trailer", re.compile(r"Claude-Session:", re.I)),
+    ("non-UTC timestamp", re.compile(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+[-+](?!00:?00)\d{2}:?\d{2}\b")),
 ]
 
 GENERIC_META_PATTERNS = [
@@ -65,6 +68,26 @@ def load_extra_patterns(path):
     return pats
 
 
+def load_hold_paths(path):
+    if not path or not os.path.isfile(path):
+        return []
+    with open(path, "r", encoding="utf-8") as f:
+        return [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+
+
+def build_held_ref_patterns(hold_paths):
+    pats = []
+    for ref in BASE_HELD_REFS:
+        pats.append(("held path reference", re.compile(re.escape(ref), re.I)))
+    for hp in hold_paths:
+        norm = hp.rstrip("/")
+        pats.append(("held path reference", re.compile(re.escape(norm), re.I)))
+        bn = os.path.basename(norm)
+        if bn and "." not in bn:
+            pats.append(("held path reference", re.compile(r"\b" + re.escape(bn) + r"/", re.I)))
+    return pats
+
+
 def is_binary(path):
     try:
         with open(path, "rb") as f:
@@ -74,7 +97,7 @@ def is_binary(path):
         return True
 
 
-def scan_files(base, text_patterns, extra_patterns, only_paths=None):
+def scan_files(base, text_patterns, extra_patterns, only_paths=None, held_patterns=None):
     findings = []
     if only_paths is not None:
         candidates = [os.path.join(base, p) for p in only_paths]
@@ -110,7 +133,12 @@ def scan_files(base, text_patterns, extra_patterns, only_paths=None):
         except OSError:
             continue
         # For scrub_check.py itself, still run all private extra_patterns (never skip those!)
-        pats = extra_patterns if rel == "scripts/scrub_check.py" else (text_patterns + extra_patterns)
+        if rel == "scripts/scrub_check.py":
+            pats = extra_patterns
+        else:
+            pats = text_patterns + extra_patterns
+            if held_patterns and rel not in HELD_REF_EXEMPT_FILES:
+                pats = pats + held_patterns
         for lineno, line in enumerate(text.splitlines(), 1):
             if any(s in line for s in ALLOWED_LINE_SNIPPETS):
                 continue
@@ -155,6 +183,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--strict", action="store_true", help="fail if private/blobs/firmware/captures dirs exist")
     ap.add_argument("--extra-patterns", help="path to local gitignored file of extra regexes (one per line)")
+    ap.add_argument("--hold-paths", help="path to local file of held paths (one per line) checked in --strict mode")
     args = ap.parse_args()
 
     extra_path = args.extra_patterns
@@ -164,6 +193,8 @@ def main():
             extra_path = default_extra
     extra_patterns = load_extra_patterns(extra_path)
     meta_patterns = GENERIC_META_PATTERNS + extra_patterns
+    hold_paths = load_hold_paths(args.hold_paths)
+    held_patterns = build_held_ref_patterns(hold_paths) if args.strict else []
 
     findings = []
     if args.strict:
@@ -173,6 +204,9 @@ def main():
         for fn in sorted(STRICT_FORBIDDEN_FILES):
             if os.path.lexists(os.path.join(ROOT, fn)):
                 findings.append(f"[FORBIDDEN FILE IN PUBLIC EXPORT] {fn}")
+        for hp in hold_paths:
+            if os.path.lexists(os.path.join(ROOT, hp)):
+                findings.append(f"[FORBIDDEN HELD PATH IN PUBLIC EXPORT] {hp}")
 
     # 1. Scan top-level repo (excluding nuttx/ and apps/ upstream files)
     for entry in os.listdir(ROOT):
@@ -180,9 +214,9 @@ def main():
             continue
         p = os.path.join(ROOT, entry)
         if os.path.isfile(p):
-            findings.extend(scan_files(ROOT, GENERIC_TEXT_PATTERNS, extra_patterns, [entry]))
+            findings.extend(scan_files(ROOT, GENERIC_TEXT_PATTERNS, extra_patterns, [entry], held_patterns))
         elif os.path.isdir(p):
-            findings.extend(scan_files(p, GENERIC_TEXT_PATTERNS, extra_patterns))
+            findings.extend(scan_files(p, GENERIC_TEXT_PATTERNS, extra_patterns, held_patterns=held_patterns))
 
     # 2. Scan our changed files in nuttx/ and apps/
     for sub in ("nuttx", "apps"):
@@ -196,7 +230,7 @@ def main():
             ).splitlines()
         except subprocess.CalledProcessError:
             changed = []
-        findings.extend(scan_files(subpath, GENERIC_TEXT_PATTERNS, extra_patterns, changed))
+        findings.extend(scan_files(subpath, GENERIC_TEXT_PATTERNS, extra_patterns, changed, held_patterns))
         findings.extend(scan_git_meta(subpath, "master..HEAD", meta_patterns))
 
     # 3. Scan top-level git history

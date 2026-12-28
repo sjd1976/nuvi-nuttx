@@ -1,7 +1,8 @@
-/* ESP32-S3 companion for the nuvi 52 and 1390: USB host for the unit's NSH
+/* ESP32-S3 companion for the nuvi 52, 1390, 350 and 200: USB host for the unit's NSH
  * console, bridged to a password-protected TCP port over Wi-Fi.
  *
- * Both units are 1209:0002.  The 52 (usbdrive build) is a standard CDC/ACM
+ * The 52 and 1390 are 1209:0002; the 350 and 200 are 1209:0004 and otherwise
+ * work like the 1390, including their USB loader.  The 52 (usbdrive build) is a standard CDC/ACM
  * port.  The 1390 console is a vendor interface: 'o',0,0,0 + text per 64-byte
  * packet to the host, raw bytes from it.  The 1390's USB monitor has the same
  * ID and endpoints and takes binary commands, one of which resets the unit, but
@@ -37,6 +38,7 @@
 
 #define NUVI_VID    0x1209
 #define NUVI_PID    0x0002
+#define NUVI_PID_350 0x0004              /* also the 200 */
 #define USB_PKT     64
 #define VENDOR_CHUNK 3
 #define NET_IFACE_52 3                   /* after console (0, 1) and drive (2) */
@@ -55,6 +57,7 @@ static cdc_acm_dev_hdl_t s_dev;
 static cdc_acm_dev_hdl_t s_net;            /* 52: its network interface */
 static int s_client = -1;
 static volatile bool s_vendor;            /* 1390 console, not CDC/ACM */
+static volatile uint16_t s_pid = NUVI_PID; /* of the nuvi seen last */
 static volatile bool s_monitor;           /* 1390 is in its USB monitor */
 static volatile bool s_tap;               /* copy 52 output to the console */
 static volatile bool s_want_wifi;
@@ -136,6 +139,8 @@ static void on_new_dev(usb_device_handle_t dev)
   if (usb_host_get_device_descriptor(dev, &d) == ESP_OK)
     {
       s_vendor = d->bDeviceClass == USB_CLASS_VENDOR_SPEC;
+      if (d->idVendor == NUVI_VID && (d->idProduct == NUVI_PID || d->idProduct == NUVI_PID_350))
+        s_pid = d->idProduct;
       s_monitor = false;
       usbnet_reset();
       ESP_LOGI(TAG, "USB device %04x:%04x attached", d->idVendor, d->idProduct);
@@ -182,6 +187,11 @@ static void usb_task(void *arg)
     }
 }
 
+static const char *unit_name(void)
+{
+  return !s_vendor ? "52" : s_pid == NUVI_PID_350 ? "350/200" : "1390";
+}
+
 static void dev_task(void *arg)
 {
   const cdc_acm_host_device_config_t cfg =
@@ -193,7 +203,7 @@ static void dev_task(void *arg)
     {
       cdc_acm_dev_hdl_t dev = NULL;
       xSemaphoreTake(s_gone, 0);
-      esp_err_t e = cdc_acm_host_open(NUVI_VID, NUVI_PID, 0, &cfg, &dev);
+      esp_err_t e = cdc_acm_host_open(NUVI_VID, s_pid, 0, &cfg, &dev);
       if (e != ESP_OK)
         {
           if (e != ESP_ERR_NOT_FOUND) ESP_LOGW(TAG, "open: %s", esp_err_to_name(e));
@@ -220,7 +230,7 @@ static void dev_task(void *arg)
       s_wake = !s_vendor;
       s_net = net;
       xSemaphoreGive(s_dev_lock);
-      ESP_LOGI(TAG, "%s connected", s_vendor ? "nuvi 1390" : "nuvi 52");
+      ESP_LOGI(TAG, "nuvi %s connected", unit_name());
 
       xSemaphoreTake(s_gone, portMAX_DELAY);
       xSemaphoreTake(s_dev_lock, portMAX_DELAY);
@@ -469,8 +479,8 @@ static int cmd_password(int argc, char **argv)
 static int cmd_status(int argc, char **argv)
 {
   char pass[PASS_MAX + 1], ssid[33];
-  printf("nuvi:     %s\n", !s_dev ? "not connected" : !s_vendor ? "52 connected" :
-         s_monitor ? "1390 connected (USB monitor, no shell)" : "1390 connected");
+  if (!s_dev) printf("nuvi:     not connected\n");
+  else printf("nuvi:     %s connected%s\n", unit_name(), s_vendor && s_monitor ? " (USB monitor, no shell)" : "");
   printf("wifi:     %s\n", s_ip.addr ? "connected" :
          cfg_get("ssid", ssid, sizeof(ssid)) ? "not connected" : "not set up");
   wifi_ap_record_t ap;

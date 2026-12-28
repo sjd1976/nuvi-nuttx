@@ -3,7 +3,8 @@
 Unrooted Android foreground service that bridges a Garmin nüvi 1390 running NuttX SLIP (`sl0` over `/dev/btspp`, IP `10.0.0.2`) to:
 
 1. **Internet access** over Bluetooth Classic SPP (DNS redirected to the phone's active IPv4 DNS server, outbound UDP/TCP NAT for weather/APIs).
-2. **SSH**: forwards TCP port `2222` on the phone to `10.0.0.2:22` (Dropbear on the 1390). Phone-only by default; tick **Allow SSH from other devices on this Wi-Fi** to reach it from a PC.
+2. **HTTPS pages** for Webcams: the unit has no TLS, so `HttpsRelay.java` answers `http://10.0.1.1/get?https://...`.
+3. **SSH**: forwards TCP port `2222` on the phone to `10.0.0.2:22` (Dropbear on the 1390). Phone-only by default; tick **Allow SSH from other devices on this Wi-Fi** to reach it from a PC.
 
 Zero external Gradle dependencies; pure Java 11 + Android SDK (`minSdk 26`, `targetSdk 34`).
 
