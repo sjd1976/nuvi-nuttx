@@ -12,5 +12,11 @@ ldr200.bin: start.S main.c udc.h sdboot.h sdhost.h link.ld ../lcd.h ../../common
 	arm-none-eabi-objcopy -O binary monitor200.elf ldr200.bin
 	python3 ../check_ldr.py ldr200.bin 660
 
+# nuvi 200 -> Region 0x0e dual-boot monitor (Option A: NuttX + stock Garmin 3.60 in NAND)
+dual200.bin: start.S main.c udc.h sdboot.h sdhost.h nand_ro.h lz4.h link.ld ../lcd.h ../../common/font.h ../check_ldr.py
+	$(CC) $(CFLAGS) -DNUVI200 -DDUALBOOT200 -Wl,-T,link.ld,-Map,dual200.map,--no-warn-rwx-segments start.S main.c -lgcc -o dual200.elf
+	arm-none-eabi-objcopy -O binary dual200.elf dual200.bin
+	python3 ../check_ldr.py dual200.bin 660
+
 clean:
-	rm -f monitor.elf ldr.bin monitor.map monitor200.elf ldr200.bin
+	rm -f monitor.elf ldr.bin monitor.map monitor200.elf ldr200.bin dual200.elf dual200.bin dual200.map

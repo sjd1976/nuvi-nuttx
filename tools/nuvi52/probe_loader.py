@@ -62,7 +62,26 @@ def describe(t, i, d):
 class Gone(Exception):
     pass
 
-def read_all(dev, first_ep, seconds, idle=0.25):
+def discover_endpoints(dev):
+    ep_out = ep_int = ep_bulk_in = None
+    intf = dev.get_active_configuration()[(0, 0)]
+    for ep in intf:
+        d = usb.util.endpoint_direction(ep.bEndpointAddress)
+        t = usb.util.endpoint_type(ep.bmAttributes)
+        if d == usb.util.ENDPOINT_OUT and t == usb.util.ENDPOINT_TYPE_BULK and ep_out is None:
+            ep_out = ep.bEndpointAddress
+        elif d == usb.util.ENDPOINT_IN and t == usb.util.ENDPOINT_TYPE_INTR and ep_int is None:
+            ep_int = ep.bEndpointAddress
+        elif d == usb.util.ENDPOINT_IN and t == usb.util.ENDPOINT_TYPE_BULK and ep_bulk_in is None:
+            ep_bulk_in = ep.bEndpointAddress
+    return (
+        EP_OUT if ep_out is None else ep_out,
+        EP_INT if ep_int is None else ep_int,
+        EP_BULK_IN if ep_bulk_in is None else ep_bulk_in,
+    )
+
+
+def read_all(dev, ep_int, ep_bulk_in, seconds, idle=0.25):
     """Drain interrupt + bulk IN, logging every packet. Returns after `idle` seconds with
     no new data (once something has arrived) or after `seconds` total. The preboot loader
     only stays on the bus for a few seconds, so don't linger."""
@@ -71,7 +90,7 @@ def read_all(dev, first_ep, seconds, idle=0.25):
         if last is not None and time.monotonic() - last > idle:
             return
         got = False
-        for ep, size in ((EP_INT, 64), (EP_BULK_IN, 4096)):
+        for ep, size in ((ep_int, 64), (ep_bulk_in, 4096)):
             try:
                 buf = dev.read(ep, size, timeout=50)
             except usb.core.USBTimeoutError:
@@ -114,6 +133,8 @@ def main():
             dev.detach_kernel_driver(0)
         usb.util.claim_interface(dev, 0)
         log("claimed interface 0")
+        ep_out, ep_int, ep_bulk_in = discover_endpoints(dev)
+        log(f"endpoints: out=0x{ep_out:02x} int=0x{ep_int:02x} bulk_in=0x{ep_bulk_in:02x}")
 
         queries = [("Start Session", pkt(0, 5))]
         if a.inventory:
@@ -123,9 +144,9 @@ def main():
             queries.append(("Command 0x97 (software inventory)", pkt(20, 10, struct.pack("<H", 0x97))))
         queries.append(("Product Request", pkt(20, 254)))
         for name, p in queries:
-            log(f"OUT ep01 {name}: {p.hex()}")
-            dev.write(EP_OUT, p, timeout=500)
-            read_all(dev, EP_INT, 1.0)
+            log(f"OUT ep{ep_out:02x} {name}: {p.hex()}")
+            dev.write(ep_out, p, timeout=500)
+            read_all(dev, ep_int, ep_bulk_in, 1.0)
     except Gone:
         pass
     except usb.core.USBError as e:

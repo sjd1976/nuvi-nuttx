@@ -12,6 +12,7 @@ _start:
     .word image_version
 entry:
     mrs r0, cpsr
+    mov r1, r12
     msr cpsr_c, #0xdf        @ system mode, IRQ + FIQ masked
     ldr sp, =stack_top
     bl main
