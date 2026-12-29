@@ -1,5 +1,8 @@
 # Flashing and updates
 
+This page describes the 52 and 1390. The nüvi 200 has its own tools (`tools/nuvi350/flash_200.py`, `nuvupdate200.py`), NAND
+layout and steps: [nuvi350_200.md](nuvi350_200.md) section 4. The safety rules in section 1 apply to it too.
+
 There are two ways to put a new region 0x0e image (monitor + NuttX) on a unit:
 
 | Path | Tool | When | Risk |

@@ -66,7 +66,7 @@ arm-none-eabi-objcopy -O binary nuttx/nuttx nuttx/nuttx.bin
 | `nuvi1390:usbdrive` | `nuvinit_main` | older variant: composite CDC/ACM + MSC, no GPS/BT |
 | `nuvi1390:lvgl` | `nsh_main` | LVGL + writable GARMIN + `/dev/fwupdate`, no GPS/BT |
 | `nuvi1390:nsh` | `nsh_main` | minimal NSH + framebuffer + PMIC drivers |
-| `nuvi350:home`, `nuvi200:home` | `nuvinit_main` | launcher for the nüvi 350 / 200, RAM only; `tools/nuvi350/mksdimg.py nuttx.bin FOLDER` makes `NUTTX.IMG` / `NUVI200.IMG` for the SD card. A build for one refuses to run on the other |
+| `nuvi350:home`, `nuvi200:home` | `nuvinit_main` | launcher for the nüvi 350 / 200, started from the SD card (200: also from flash, [nuvi350_200.md](nuvi350_200.md) section 4); `tools/nuvi350/mksdimg.py nuttx.bin FOLDER` makes `NUTTX.IMG` / `NUVI200.IMG` for the SD card. A build for one refuses to run on the other |
 
 Check which board a `nuttx.bin` belongs to before bundling it (`grep CONFIG_ARCH_BOARD= nuttx/.config`). Neither
 bundler can tell: the 52 monitor Makefile even picks `nuttx/nuttx.bin` up by default.

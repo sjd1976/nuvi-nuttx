@@ -1,5 +1,9 @@
 # Safety Model, Backups, and Stock Recovery
 
+Written for the 52 and 1390. The golden rules hold for every unit. **The nüvi 200 enters its preboot loader differently
+(power switch and RESET, no corner-hold) and needs its own firmware backup first:**
+[nuvi350_200.md](nuvi350_200.md) section 4. Nothing is written to the 350.
+
 ## Golden Rules
 
 1. **Only ever write region `0x0e` (System Software).**
