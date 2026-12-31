@@ -27,6 +27,8 @@ import zlib
 import lz4.block
 import usb.core
 import usb.util
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import usbshare
 
 VID, PID, EP_OUT, EP_IN = 0x1209, 0x0004, 0x01, 0x81
 NUTTX_LOAD = 0x10100000
@@ -77,6 +79,7 @@ def build_slot_a(nuttx_raw, label):
 
 class Dev:
     def __init__(self, wait=20):
+        usbshare.hold()
         self.d = None
         end = time.monotonic() + wait
         while time.monotonic() < end:

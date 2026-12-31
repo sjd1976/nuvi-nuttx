@@ -135,8 +135,8 @@ Implemented in `mt3351_emmc.c` (`CONFIG_MT3351_FWUPDATE`) and `sta206x_mnand.c` 
 | | nüvi 52 | nüvi 1390 |
 |---|---|---|
 | region 0x0e sectors | 13824..118775 | `0x2600..0xa5ff` |
-| `FWU_TEST` target | 96000.. (unused part of the region) | `0x8600..` (+12 MB, beyond the stock image) |
-| max file | 9 MB buffer (the test area limits the image to ~22 MB anyway) | 4 MB |
+| `FWU_TEST` target | 96000.. (unused part of the region) | `0x8e00..` (last 3 MB) |
+| max file | 9 MB buffer (the test area limits the image to ~22 MB anyway) | 3 MB (test area) |
 
 ## 6. nüvi 1390: `tools/nuvi1390/nuvupdate1390.py`
 
@@ -144,7 +144,7 @@ No loader, no corner-hold: the tool drives the running unit over USB.
 
 ```bash
 python3 tools/nuvi1390/nuvupdate1390.py FILE.nvu                                  # check: nothing written
-python3 tools/nuvi1390/nuvupdate1390.py FILE.nvu --test --confirm write           # FWU_TEST copy at 0x8600..
+python3 tools/nuvi1390/nuvupdate1390.py FILE.nvu --test --confirm write           # FWU_TEST copy at 0x8e00..
 python3 tools/nuvi1390/nuvupdate1390.py FILE.nvu --install --expect-sha256 SHA --confirm write --reboot
 ```
 
@@ -189,7 +189,7 @@ unit to USB drive mode (`echo 1 > /dev/usbdrive`), waits for the GARMIN LUN
 (`/dev/disk/by-id/usb-nuvi52_nuvi52_NuttX_0101-0:1`) to become writable, mounts it at `/mnt/nuvi52` (needs a `user`
 fstab entry; see the comment in `nuvi.py`), writes `NAME.tmp`, fsyncs, renames to `NAME` (default
 `nuvi52_update.nvu`), unmounts, leaves drive mode and runs `home fwu check /mnt/garmin/NAME`. Without a FILE,
-`home fwu` uses `fwu_find()`: `/mnt/garmin/nuvi52_update.nvu`, then `/mnt/sd/nuvi52_update.nvu`.
+`home fwu` uses `fwu_find()`: `nuvi52_update.nvu` in `/mnt/media` (= `/mnt/garmin`), then `/mnt/sd/nuvi52_update.nvu`.
 
 After `fwu install`, `nuvi.py reboot` (NSH `reboot bootloader`) stays in the monitor; plain NSH `reboot` boots the
 new image. The launcher path (Settings -> Storage -> Update) refuses to start without USB power, renames the file to

@@ -24,7 +24,7 @@ FORBIDDEN_FILENAMES = {
     "fw_02bd.bin", ".bt_pair.bin", ".gps_state.bin", "btlog.txt", "gpslog.txt",
     "powerlog.txt", "crash.txt",
 }
-FORBIDDEN_EXTS = {".gcd", ".img", ".nvu", ".elf", ".map"}
+FORBIDDEN_EXTS = {".gcd", ".img", ".nvu", ".slot", ".elf", ".map"}
 SKIP_DIRS = {".git", "private", "blobs", "firmware", "captures", "staging", "__pycache__"}
 # Gitignored private local context for coding agents (never committed): not part of the public tree.
 SKIP_FILES = {"CLAUDE.local.md", "GEMINI.md"}

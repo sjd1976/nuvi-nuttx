@@ -3,7 +3,7 @@
 
   tools/nuvi1390/nuvupdate1390 FILE.nvu                       check only (default): nothing is written
   tools/nuvi1390/nuvupdate1390 FILE.nvu --test --confirm "write"        FWU_TEST: write+verify a copy at the
-                                                     unused test area (sectors 0x8600..), region 0x0e untouched
+                                                     unused test area (sectors 0x8e00..), region 0x0e untouched
   tools/nuvi1390/nuvupdate1390 FILE.nvu --install --expect-sha256 SHA --confirm "write" [--reboot]
                                                      FWU_REAL: rewrite region 0x0e (sector 0 last, all read back)
 
@@ -17,6 +17,8 @@ new image.  If anything fails mid-install the loader recovery stays: corner-hold
 """
 import argparse, hashlib, importlib.util, os, struct, sys, time, zlib
 import usb.core, usb.util
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import usbshare
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("mkupdate", os.path.join(HERE, "..", "mkupdate.py"))
@@ -35,6 +37,7 @@ def log(*a):
 
 class Dev:
     def __init__(self, wait=20):
+        usbshare.hold()
         self.d = None
         end = time.monotonic() + wait
         while time.monotonic() < end:
@@ -152,7 +155,7 @@ def main():
         sys.exit("--no-host-check is for check mode only")
     if not st.endswith(": OK") and not a.no_host_check:
         sys.exit("update file is not valid - nothing done")
-    if len(nvu) > 0x400000: sys.exit("update file > 4 MB (/dev/fwupdate buffer)")
+    if len(nvu) > 0x300000 + 64: sys.exit("update file > 3 MB (room before the Garmin slot and in the test area)")
     op = "install" if a.install else "test" if a.test else "check"
     if op != "check" and a.confirm != "write":
         sys.exit(f'--{op} writes the moviNAND: needs --confirm "write" (owner approval for this image)')

@@ -1,7 +1,8 @@
 # Apps from files on the GARMIN drive (all units)
 
 All launcher builds can load programs from their drive, without a new firmware image. Building and copying them:
-[sdk/nuvi1390/README.md](../sdk/nuvi1390/README.md). On the 350 and 200 the SD card (`/mnt/sd`) takes the place of the drive.
+[sdk/nuvi1390/README.md](../sdk/nuvi1390/README.md). On the 350 and 200 the SD card (`/mnt/sd`) takes the place of the drive;
+`/mnt/media` is the right one of the two on every unit.
 Programs are built against the `NUTTX_DIR` of the unit they are for. A missing symbol shows as `command not found`: add it
 to `nuttx/arch/arm/src/common/nuvi_exports.c`.
 

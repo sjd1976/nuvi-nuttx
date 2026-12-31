@@ -30,7 +30,7 @@ static void pset(const struct con *c, unsigned x, unsigned y, uint16_t v)
   if (x >= LW || y >= LH) return;
   c->px[c->portrait ? x * LH + y : y * LW + x] = v;
 }
-static void rect(const struct con *c, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t v)
+static __attribute__((unused)) void rect(const struct con *c, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t v)
 {
   for (unsigned j = 0; j < h; j++) for (unsigned i = 0; i < w; i++) pset(c, x + i, y + j, v);
 }
@@ -45,12 +45,12 @@ static void chr(struct con *c, char ch)
     }
   c->col++;
 }
-static void str(struct con *c, const char *s) { while (*s) chr(c, *s++); }
-static void hex(struct con *c, uint32_t v, unsigned n)
+static __attribute__((unused)) void str(struct con *c, const char *s) { while (*s) chr(c, *s++); }
+static __attribute__((unused)) void hex(struct con *c, uint32_t v, unsigned n)
 {
   while (n--) chr(c, "0123456789abcdef"[(v >> (n * 4)) & 15]);
 }
-static void at(struct con *c, unsigned row, unsigned col) { c->row = row; c->col = col; }
+static __attribute__((unused)) void at(struct con *c, unsigned row, unsigned col) { c->row = row; c->col = col; }
 
 
 /* Use the active framebuffer only if it is exactly what the 6.20 loader sets up; 0 = unknown. */

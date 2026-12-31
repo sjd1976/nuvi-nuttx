@@ -6,6 +6,8 @@
 #define H 272
 static uint16_t g_fb[W * H];
 #define FB g_fb
+#define DB_NO_TOUCH_MAP
+#include "../../common/dualboot.h"
 #include "bootscr.c"
 
 static void save(const char *dir, const char *name) {
@@ -14,21 +16,19 @@ static void save(const char *dir, const char *name) {
 }
 
 static void base(int pills) {
-    struct bs_info in = { 30552, 1367152, 1 };
+    struct bs_info in = { 41000, 1938000, 1 };
     bs_frame();
     for (int i = 0; i < 6; i++) bs_pill(i, i < pills);
     bs_info_rows(&in);
-    fill(W - 10, 17, W - 4, 23, C_OK);
 }
 
 int main(int argc, char **argv) {
     const char *d = argc > 1 ? argv[1] : ".";
-    base(1); bs_footer("touch the screen = stay in the monitor    USB 1209:0001");
-    bs_countdown(1800); bs_bar(4, 10, C_AMBER); save(d, "countdown");
-    base(6); bs_status_line("STARTING NuttX ...", C_OK); bs_bar(1, 1, C_OK);
-    bs_footer("touch the screen = stay in the monitor    USB 1209:0001"); save(d, "starting");
-    base(6); bs_status_line("MONITOR   touch - autoboot cancelled", C_ERR); bs_bar(1, 1, C_ERR);
-    bs_footer("USB 1209:0001   host: tools/nuvimon.py run nuttx.bin"); save(d, "monitor");
+    base(5); bs_prompt(); bs_countdown(3800); bs_bar(12, 50, BS_AMBER); save(d, "countdown");
+    base(5); bs_menu_frame(); bs_menu_entries(DB_OS, 1, 0, "looking for a Garmin copy", 1, 0); save(d, "menu_checking");
+    bs_menu_entries(DB_OS, 1, 1, "original software", 1, 0); save(d, "menu_ready");
+    bs_menu_entries(DB_OS, 1, 1, "original software", 1, DB_STOCK); save(d, "menu_confirm");
+    base(6); bs_dot(BS_OK); bs_monitor("MONITOR   touch the screen for the boot menu", BS_HOST); save(d, "monitor");
     base(1); bs_fatal(4); save(d, "fatal");
     return 0;
 }

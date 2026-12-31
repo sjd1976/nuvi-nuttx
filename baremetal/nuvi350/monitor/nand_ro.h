@@ -6,6 +6,7 @@
 #define NUVI_NAND_RO_H
 
 #include <stdint.h>
+#include "../../../nuttx/arch/arm/src/omap16xx/omap16xx_nandecc.h"
 
 #define NAND_RO_DIE0 0x0c000000u
 
@@ -207,6 +208,49 @@ static int nand_ro_read_page(const struct nand_geom *g, uint32_t row,
   return 0;
 }
 
+/* Bits corrected since the start; pages with more flipped bits than that. */
+static uint32_t nand_ro_fixed, nand_ro_bad;
+
+/* Like nand_ro_read_page(), with error correction for pages that carry it (omap16xx_nandecc.h); others are returned as
+ * they are.  A page beyond correction is only counted: the caller checks a CRC over the whole slot, and that decides. */
+static int nand_ro_read_ecc(const struct nand_geom *g, uint32_t row,
+                            uint32_t col, uint8_t *buf, uint32_t len)
+{
+  static uint8_t page[NANDECC_PAGE] __attribute__((aligned(4)));
+  static uint8_t spare[NANDECC_SPARE];
+  int whole = col == 0 && len == NANDECC_PAGE && ((uintptr_t)buf & 3u) == 0;
+  uint8_t *p = whole ? buf : page;             /* no copy for whole pages: this RAM is uncached and slow */
+  uint32_t fixed, i;
+
+  if (g->page_sz != NANDECC_PAGE || g->oob_sz != NANDECC_SPARE)
+    {
+      return nand_ro_read_page(g, row, col, buf, len);
+    }
+
+  if (nand_ro_read_page(g, row, 0, p, NANDECC_PAGE) != 0)
+    {
+      return -1;
+    }
+
+  for (i = 0; i < NANDECC_SPARE; i++)          /* the chip goes on into the spare bytes */
+    {
+      spare[i] = NAND_R8(NAND_RO_DIE0);
+    }
+
+  if (nandecc_correct(p, spare, &fixed) == NANDECC_BAD)
+    {
+      nand_ro_bad++;
+    }
+
+  nand_ro_fixed += fixed;
+  for (i = 0; !whole && i < len; i++)
+    {
+      buf[i] = page[col + i];
+    }
+
+  return 0;
+}
+
 /* Read `len` bytes starting at `start_blk * g->blk_sz + byte_off` on die 0.
  * If `progress` is non-NULL, it is called once per 128 KB block boundary. */
 static int nand_ro_read(const struct nand_geom *g, uint32_t start_blk,
@@ -235,7 +279,7 @@ static int nand_ro_read(const struct nand_geom *g, uint32_t start_blk,
           take = len - done;
         }
 
-      if (nand_ro_read_page(g, row, col, dst + done, take) != 0)
+      if (nand_ro_read_ecc(g, row, col, dst + done, take) != 0)
         {
           return -2;
         }

@@ -1,6 +1,9 @@
 /* nüvi 52 bare-metal USB debug channel (polled Mentor MUSB device, full speed).
    USB power-up sequence worked out by observing the stock boot loader's register accesses; see docs/nuvi52.md.
    Enumerates as 1209:0001 (pid.codes test ID), vendor class, bulk IN 0x81 + bulk OUT 0x01.
+   v13 = v12 + the factory loader entry (slot52.h, stock52.h).
+   v12 = v11 + the 1390's boot screen and menu (common/bootscr480.h, bootflow.h): NuttX, the original firmware from
+         its slot (slot52.h), or this monitor.
    v11 = v10 + text boot screen (bootscr.c, font.h from tools/mkfont.py) instead of the debug squares.
    v10 = v9 + AUTOBOOT of a NuttX payload bundled behind the monitor (see autoboot_wait).
    v9 = v8 + RAM LOADER: 'W' write RAM, 'C' crc32, 'X' execute — all limited to RAM window
@@ -87,6 +90,8 @@ static void delay_ticks(uint32_t n) { uint32_t t = TIMER; while ((TIMER - t) < n
 #define TXCSR_MODE      0x2000
 
 /* ---- boot screen (v11) ---- */
+#define DB_NO_TOUCH_MAP                                    /* own calibration: pen_poll */
+#include "../../common/dualboot.h"
 #include "bootscr.c"
 #define GREEN 0x07E0
 #define RED   0xF800
@@ -94,9 +99,10 @@ static void delay_ticks(uint32_t n) { uint32_t t = TIMER; while ((TIMER - t) < n
 #define BLUE  0x001F
 /* Old status-square calls -> boot screen: 0..5 = USB pills, 6 = vectors (shown in the
    info rows), 7 = IRQ activity / unsupported SETUP -> small dot in the title band. */
+static int menu_up; static uint32_t pills;
 static void status(int i, uint16_t c) {
-    if (i <= 5) bs_pill(i, c != GREY);
-    else if (i == 7) fill(W - 10, 17, W - 4, 23, c == RED ? C_ERR : (c == GREEN ? C_OK : C_LINE));
+    if (i <= 5) { if (c != GREY) pills |= 1u << i; if (!menu_up) bs_pill(i, c != GREY); }
+    else if (i == 7) bs_dot(c == RED ? BS_ERR : (c == GREEN ? BS_OK : BS_LINE));
 }
 
 /* ---- interrupts (v4) ---- */
@@ -123,6 +129,7 @@ static void irq_diag(void) {                        /* v11: IRQ problems shown a
     static uint32_t shown;
     uint32_t f = (other_irq ? 1 : 0) | (spurious ? 2 : 0) | (storm ? 4 : 0);
     if (f == shown) return;
+    if (menu_up) return;
     shown = f;
     bs_footer(storm ? "IRQ STORM - interrupts disabled, polled mode" :
               spurious ? "spurious IRQs seen (nuvimon.py irq)" : "unexpected IRQ seen (nuvimon.py irq)");
@@ -356,14 +363,14 @@ static const struct api g_api = { 1, api_print, api_ticks, api_timer, main_poll 
 static volatile int in_prog;                                /* nested 'X' guard */
 static uint32_t hb_last; static uint16_t hb_n;
 
-static volatile int host_cmd_seen;                         /* a PC talked to us: no autoboot */
+static volatile uint32_t n_cmd;                             /* commands from a PC: no autoboot */
 static void handle_cmd(const uint8_t *c, int n) {
     uint8_t r[64];
-    host_cmd_seen = 1; uint8_t type = c[0], arg = c[1]; uint16_t seq = c[2] | (c[3] << 8);
+    n_cmd++; uint8_t type = c[0], arg = c[1]; uint16_t seq = c[2] | (c[3] << 8);
     uint32_t addr = n >= 8 ? get32(c + 4) : 0, len = n >= 12 ? get32(c + 8) : 0;
     r[2] = seq; r[3] = seq >> 8;
     if (type == 'V') {
-        static const char v[] = "nuvi52 usbmon v11 (ram loader + autoboot + boot screen)";
+        static const char v[] = "nuvi52 usbmon v13 (ram loader + dual boot + factory loader)";
         r[0] = 'v'; r[1] = 0;
         int k = 0; while (v[k]) { r[4 + k] = v[k]; k++; }
         ep1_send(r, 4 + k);
@@ -434,68 +441,141 @@ static void handle_cmd(const uint8_t *c, int n) {
     }
 }
 
-/* ---- v10 autoboot -------------------------------------------------------
- * The region 0x0e image may carry an OS image (NuttX, linked at 0x10800000)
- * behind the monitor (os_payload.S).  At power-on: 3 s countdown bar at the
- * bottom of the screen; touching the screen or any command from the PC keeps
- * the monitor (as v9); otherwise the OS is copied to 0x10800000 and started
- * exactly like 'X' does (r0 = monitor API).  NuttX "reboot bootloader" leaves STAY at
+/* ---- autoboot and boot menu ---------------------------------------------
+ * The region 0x0e image may carry an OS image (NuttX, linked at 0x10800000) behind the monitor (os_payload.S).
+ * Countdown, then it is copied to 0x10800000 and started exactly like 'X' does (r0 = monitor API).  A touch or
+ * the power key opens the menu, a PC command keeps the monitor.  NuttX "reboot bootloader" leaves STAY at
  * 0x11ef0000 (survives the watchdog reset) = stay in the monitor once.
  */
-extern const uint8_t g_os[], g_os_end[];
+extern const uint8_t g_os[], g_os_end[], _start[];
 #define STAY_ADDR  0x11ef0000u
 #define STAY_MAGIC 0x53544159u                              /* "STAY" */
 #define OS_ADDR    0x10800000u
-#define BOOT_WAIT  (3u * 914062u)
+#define TIMER_HZ   914062u
+#define KEY_DOWN() ((R32(0x80061420) & 1) == 0)
 
-static void bs_monitor(const char *why, uint16_t c) {
-    bs_status_line(why, c);
-    bs_bar(1, 1, c);
-    bs_footer("USB 1209:0001   host: tools/nuvimon.py run nuttx.bin");
+#include "slot52.h"
+#include "emmc52.h"
+#include "stock52.h"
+
+#ifdef RAMBUILD
+/* Run from the resident monitor (v11 keeps no entry registers): the loader's own copy of the boot arguments, valid
+ * as long as nothing was started or staged at 0x10800000 since the reset. */
+static uint32_t ram_regs[15];
+static const volatile uint32_t *loader_regs(void) { return ram_regs; }
+static void loader_regs_init(void)
+{ ram_regs[12] = R32(0x10a002f8); ram_regs[11] = R32(0x10a002f4); ram_regs[14] = 0x10000000u; }
+#else
+extern const volatile uint32_t g_entry_regs[15];
+static const volatile uint32_t *loader_regs(void) { return g_entry_regs; }
+static void loader_regs_init(void) {}
+#endif
+
+#define BF_NOW()                 TIMER
+#define BF_MS(t0)                ((uint32_t)((uint64_t)(uint32_t)(TIMER - (t0)) * 1000 / TIMER_HZ))
+#define BF_KEY()                 ((int)KEY_DOWN())
+#define BF_CMDS()                n_cmd
+#define BF_WAIT_2S()             delay_ticks(2 * TIMER_HZ)
+#define BF_COLD()                (stock_regs_ok(loader_regs()) && stock_cpu_ok())
+#define BF_DEV                   db_dev52
+#define BF_CHECK_IMAGE           db_check_image_52
+#define BF_CARD_INIT             emmc_init
+#define BF_CARD_READ             emmc_read
+#define BF_LOADER_OK             BF_COLD
+#define BF_START_LOADER          start_loader
+static void start_loader(void);
+#include "../../common/bootflow.h"
+
+static int have_os(void) { return (uint32_t)(g_os_end - g_os) >= 1024; }
+
+static void draw_home(void) {
+    struct bs_info in = { (uint32_t)g_os - (uint32_t)_start, have_os() ? (uint32_t)(g_os_end - g_os) : 0, vectors_ok };
+    menu_up = 0;
+    bs_frame();
+    for (int i = 0; i < 6; i++) bs_pill(i, (pills >> i) & 1);
+    bs_info_rows(&in);
 }
 
-static int autoboot_wait(void) {
-    uint32_t n = (uint32_t)(g_os_end - g_os);
-    if (n < 1024) { bs_monitor("MONITOR   no NuttX payload in this image", C_DIM); return 0; }
-    if (R32(STAY_ADDR) == STAY_MAGIC && R32(STAY_ADDR + 4) == ~STAY_MAGIC) {
-        R32(STAY_ADDR) = 0; R32(STAY_ADDR + 4) = 0;
-        bs_monitor("MONITOR   requested by NuttX (reboot bootloader)", C_HOST);
-        return 0;
-    }
-    R32(STAY_ADDR) = 0;
-    bs_footer("touch the screen = stay in the monitor    USB 1209:0001");
-    uint32_t t0 = TIMER, last = ~0u;
-    for (;;) {
-        uint32_t dt = TIMER - t0;
-        if (dt >= BOOT_WAIT) return 1;
-        uint32_t left = (uint32_t)((uint64_t)(BOOT_WAIT - dt) * 1000 / 914062u) + 99;
-        if (left / 100 != last) { last = left / 100; bs_countdown(left); }
-        bs_bar(dt, BOOT_WAIT, C_AMBER);
-        main_poll();
-        if (host_cmd_seen) { bs_monitor("MONITOR   host connected - autoboot cancelled", C_HOST); return 0; }
-        if (TS_CTL & 2) { bs_monitor("MONITOR   touch - autoboot cancelled", C_ERR); return 0; }
-    }
-}
-
-static void boot_os(void) {
+static void start_os(void) {
     uint32_t n = (uint32_t)(g_os_end - g_os);
     volatile uint32_t *d = (volatile uint32_t *)OS_ADDR;
     const uint32_t *s = (const uint32_t *)g_os;
-    bs_status_line("STARTING NuttX ...", C_OK);
-    bs_bar(1, 1, C_OK);
+    bs_status_line("STARTING NuttX ...", BS_OK);
+    bs_bar(1, 1, BS_OK);
     for (uint32_t i = 0; i < (n + 3) / 4; i++) d[i] = s[i];
     icache_invalidate();
     in_prog = 1;
     uint32_t (*f)(const struct api *) = (uint32_t (*)(const struct api *))OS_ADDR;
-    f(&g_api);
+#ifdef RAMBUILD
+    struct api *api = (struct api *)0x10700000u;            /* NuttX accepts a table below 0x10800000 only */
+    *api = g_api;
+#else
+    const struct api *api = &g_api;
+#endif
+    f(api);
     in_prog = 0;                                            /* the OS returned: back to the monitor */
-    bs_monitor("MONITOR   NuttX returned", C_HOST);
+    bs_monitor("MONITOR   NuttX returned", BS_HOST);
+}
+
+/* Returns only if the last checks fail. */
+static void start_stock(void) {
+    struct db_slot s;
+    if (ld_state() != STOCK_READY || !BF_COLD() || db_check_header(STAGE_H, &db_dev52, &s) ||
+        db_check_image_52(STAGE_I, &db_dev52, &s)) {
+        ld_done(DB_BAD_IMAGE); return;
+    }
+    bs_menu_message("Starting the original firmware ...", BS_OK);
+    stock_go(&s, loader_regs());
+}
+
+/* Garmin's loader, read from flash; nothing is written.  Returns only if it is not the one we know. */
+static void start_loader(void)
+{
+  uint32_t i, n;
+  if (!BF_LOADER_OK()) return;
+  bs_menu_message("Starting the factory loader ...", BS_OK);
+  ld_done(DB_NO_MAGIC);                            /* the staging area is reused */
+  STAGE_H[0] = 0;
+  if (BF_CARD_INIT() < 0) return;
+  for (i = 0; i < LOADER_SECT; i += n) {
+    n = LOADER_SECT - i < LD_SECT ? LOADER_SECT - i : LD_SECT;
+    if (BF_CARD_READ(LOADER_FIRST + i, STAGE_I + i * 128, n) < 0) return;
+  }
+  if (~db_crc_words(0xffffffffu, STAGE_I, LOADER_CLEN / 4) != LOADER_CRC) return;
+  loader_go();
+}
+
+/* at most every 30 ms: median of 5 readings, pen down before and after; factory-independent calibration of this unit
+ * (the launcher's 5-point screen, as in mt3351_touch.c) */
+static int touch_axis(int ch, int *out) {
+    uint16_t v[5];
+    for (int i = 0; i < 5; i++) {
+        uint16_t t; int j = i;
+        if (!touch_channel(ch, &t)) return 0;
+        for (; j > 0 && v[j - 1] > t; j--) v[j] = v[j - 1];
+        v[j] = t;
+    }
+    *out = v[2];
+    return v[3] - v[1] <= 20;
+}
+static int pen_poll(void) {
+    static uint32_t last;
+    int rx = 0, ry = 0, x = 0, y = 0, pos = 0, down;
+    if (TIMER - last < TIMER_HZ / 33) return PEN_NONE;
+    last = TIMER;
+    down = (TS_CTL & 2) != 0;
+    if (down) pos = touch_axis(5, &rx) && touch_axis(1, &ry) && (TS_CTL & 2);
+    if (pos) {
+        x = (40173 * rx - 78 * ry - 5332323) >> 16; y = (35509 * ry - 139 * rx - 9665888) >> 16;
+        x = x < 0 ? 0 : x > W - 1 ? W - 1 : x; y = y < 0 ? 0 : y > H - 1 ? H - 1 : y;
+    }
+    return db_pen_step(&pen, down, pos, x, y);
 }
 
 void main(void) {
     R32(0x80130020) = 0x11d40000; R32(0x80130024) = W * 2;
-    bs_frame();
-    for (int i = 0; i < 6; i++) bs_pill(i, 0);
+    loader_regs_init();
+    draw_home();
 
     usb_powerup();
     INTRTXE = 0; INTRRXE = 0; INTRUSBE = 0;
@@ -518,15 +598,31 @@ void main(void) {
         status(6, RED);                                  /* ITCM check failed: polled only */
     }
 
-    {
-        struct bs_info in = { (uint32_t)g_os - 0x10032000u, (uint32_t)(g_os_end - g_os), vectors_ok };
-        if (in.os_bytes < 1024) in.os_bytes = 0;
-        bs_info_rows(&in);
-        if (!vectors_ok) bs_footer("ITCM check failed: interrupts off, polled mode");
-    }
+    draw_home();
+    if (!vectors_ok) bs_footer("ITCM check failed: interrupts off, polled mode");
     hb_last = TIMER;
-    if (autoboot_wait()) boot_os();
-    for (;;) main_poll();
+
+    int unasked = 0;                                        /* the monitor was chosen by touch at boot */
+    if (!have_os()) bs_monitor("MONITOR   no NuttX payload in this image", BS_DIM);
+    else if (R32(STAY_ADDR) == STAY_MAGIC && R32(STAY_ADDR + 4) == ~STAY_MAGIC) {
+        R32(STAY_ADDR) = 0; R32(STAY_ADDR + 4) = 0;
+        bs_monitor("MONITOR   requested by NuttX (reboot bootloader)", BS_HOST);
+    } else { R32(STAY_ADDR) = 0; unasked = boot_ui(0) == ACT_MON_MENU; }
+
+    /* monitor: a tap or the power key opens the menu, unless a PC is working with us */
+    uint32_t cmds = n_cmd, busy = TIMER, since = TIMER;
+    int key = 1;
+    if (unasked) bs_monitor("MONITOR   NuttX starts in 3 min unless a PC connects", BS_HOST);
+    for (;;) {
+        main_poll();
+        if (n_cmd != cmds) { cmds = n_cmd; busy = TIMER; key = 1; unasked = 0; }
+        if (unasked && TIMER - since > 180u * TIMER_HZ) { unasked = 0; start_os(); }   /* faulty panel */
+        if (TIMER - busy < 5u * TIMER_HZ) continue;
+        busy = TIMER - 5u * TIMER_HZ;                       /* stay "idle" across the timer's wrap */
+        int k = BF_KEY(), open = pen_poll() == PEN_TAP || (k && !key);
+        key = k;
+        if (open) { boot_ui(1); cmds = n_cmd; busy = TIMER; key = 1; }
+    }
 }
 
 /* One pass of the monitor loop; also exported to RAM programs as api->poll(). */
@@ -546,7 +642,8 @@ static void main_poll(void) {
         for (int i = 0; i < n && i < 64; i++) c[i] = FIFO(1);
         RXCSR = RXCSR & ~RXCSR_RXPKTRDY;
         INDEX = 0;
-        if (n >= 4) handle_cmd(c, n);
+        /* 0xf5 = network packet still in flight from the PC or an ESP32: not a command, must not stop autoboot */
+        if (n >= 4 && c[0] != 0xf5) handle_cmd(c, n);
     }
     INDEX = 0;
     if ((TIMER - hb_last) > 1828000) {                   /* heartbeat ~2 s */

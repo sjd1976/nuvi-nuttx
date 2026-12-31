@@ -51,8 +51,8 @@ power on
   -> MediaTek boot ROM -> X-Loader -> Garmin boot block   (eMMC sectors 0..~2269, never touched)
   -> preboot loader: corner-hold USB recovery (091e:0003), else structural check of region 0x0e
   -> copies the first L bytes of region 0x0e to 0x10032000 and jumps there
-  -> bare-metal monitor v11 (baremetal/nuvi52/monitor, "usbdebug.bin")
-       USB device 1209:0001, boot screen, 3 s countdown
+  -> bare-metal monitor v13 (baremetal/nuvi52/monitor, "usbdebug.bin")
+       USB device 1209:0001, boot screen, 5 s countdown
        -> copies the bundled nuttx.bin to 0x10800000 and calls it with r0 = monitor API table
   -> NuttX __start (arch/arm/src/arm/arm_nommuhead.S, MT3351 section) -> mt3351_earlyinit -> nx_start
 ```
@@ -81,7 +81,7 @@ bundled NuttX image.
 A larger payload would overlap its own destination during the forward copy. Nothing checks this. Check the size of
 `usbdebug.bin` yourself.
 
-### Monitor v11 (`baremetal/nuvi52/monitor/main.c`)
+### Monitor v13 (`baremetal/nuvi52/monitor/main.c`)
 
 - Start-up (`start.S`): SVC mode, MMU, D-cache and I-cache off, invalidate, then I-cache on (the stock sequence).
   Stacks: IRQ `0x11bf0000`, ABT `0x11be0000`, UND `0x11bd0000`, SVC `0x11c00000`. The monitor is built with
@@ -91,12 +91,14 @@ A larger payload would overlap its own destination during the forward copy. Noth
 - Vectors: copied to `0x0` (ITCM bank 0) only after `install_vectors()` has verified that ITCM is enabled at 0 and
   writable. Otherwise the monitor runs fully polled. IRQs used: 8 (USB SOF) and 39 (timer). The IRQ storm guard
   disables everything if 65,536 IRQs arrive within 0.5 s.
-- **Autoboot:** 3 s countdown (`BOOT_WAIT = 3 * 914062` ticks; the 1390 monitor uses 2 s). It is cancelled by a
-  touch on the screen (`TS_CTL` bit 1) or by any command from the PC. It is skipped when there is no payload
+- **Autoboot:** 5 s countdown (`DB_COUNTDOWN_MS`, the same on the 1390). A touch or a short press of the
+  power key opens the boot menu. Holding the power key for 2 s, or any command from the PC, keeps the unit in the
+  monitor. The countdown is skipped when there is no payload
   (< 1024 bytes) or when the STAY marker is set (`0x11ef0000 = "STAY"`, `0x11ef0004 = ~"STAY"`; NSH
   `reboot bootloader` writes it, the monitor clears it). **The 52 monitor does not CRC-check the payload before
-  starting it.** It copies the payload and jumps. (The power key does not cancel autoboot on the 52. That is 1390
-  behaviour.)
+  starting it.** It copies the payload and jumps.
+- **Boot menu** (`common/bootflow.h`, `common/dualboot.h`, `common/bootscr480.h`, shared with the 1390, which
+  [describes it](nuvi1390.md)). The touch calibration in `pen_poll()` comes from one unit; the power key works without it.
 - If NuttX returns, the monitor shows "NuttX returned" and keeps serving USB.
 
 #### Monitor USB protocol (host side: `tools/nuvimon.py`)
@@ -106,7 +108,7 @@ starts with `type (lower case), u8 status, u16 seq`.
 
 | Cmd | Function | Limits |
 |---|---|---|
-| `V` | version string (`"nuvi52 usbmon v11 ..."`) | |
+| `V` | version string (`"nuvi52 usbmon v13 ..."`) | |
 | `P` | peek32 | aligned. Abort-safe if the vectors are installed (status 5 = data abort) |
 | `D` | dump len bytes, arg = width 1/2/4, 56 data bytes per packet | len <= 4096 |
 | `I` | IRQ statistics | |
@@ -260,8 +262,13 @@ python3 tools/nuvi52/nuvi.py fwu test           # writes the copy to sectors 960
 python3 tools/nuvi52/nuvi.py fwu install        # REAL: region 0x0e
 ```
 
-- Getting into the monitor: touch the screen during the 3 s countdown. With NuttX running, use NSH `reboot bootloader`
+- Boot menu: touch the screen (or press the power key) during the 5 s countdown, then choose NuttX, Garmin (if a copy is
+  in the slot, `monitor/slot52.h`, `tools/nuvi52/mkslot52.py`), the USB monitor or the factory loader. With NuttX running, use NSH `reboot bootloader`
   (`nuvi.py reboot`). Plain `reboot` restarts and autoboots again.
+- Garmin and the factory loader start only from a menu reached straight from power-on or a restart: the monitor checks that
+  the processor and the loader's registers are as Garmin's loader left them. Garmin must be version 4.00. The factory loader is read from the
+  boot block and must be the 3.80 one, checked by CRC32 (`slot52.h`); on a unit with another boot block the entry only
+  shows "could not be started". Both checks fail safe: nothing is written, and the corner press remains the real recovery path.
 - Build gotchas: apps objects are **not** rebuilt when `.config` changes. Delete the app's `*.o` and
   `apps/**/.built` (and `apps/libapps.a` when switching configs). New app directories need `../tools/mkkconfig.sh`
   run in `apps/examples`. The monitor Makefile lists every included file (`main.c`, `bootscr.c`, `font.h`,
@@ -317,13 +324,13 @@ Notes:
 
 | App | Path | Notes |
 |---|---|---|
-| `home` (launcher) | `apps/examples/nuvihome/nuvihome_main.c` (5,500+ lines) + `globe.c`, `fwu.c`, `powertest.c` | LVGL 9. Dashboard (clock, GPS state), GPS screen with a 3D globe, Apps (Paint, Files, LVGL demo, Power test), Settings (Display, Sound, GPS & time, Touch/calibration, Storage with USB drive and Update, Battery, About), Files (pictures PNG/BMP/JPEG, WAV player, text), power menu, low-battery overlay. `home NAME` opens a screen (`gps`, `apps`, `settings`, `system`, `paint`, `files`, `calibrate`, `touch`, `demo`, `powertest[:N|:stop]`). A second `home X` hands X to the running instance. `home fwu status\|check\|test\|install [file]` is the self-update CLI (it does **not** check for USB power; only the UI button does) |
+| `home` (launcher) | `apps/examples/nuvihome/` (one file per screen, [architecture.md](architecture.md) section 5) | LVGL 9. Dashboard (clock, GPS state), GPS screen with a 3D globe, Apps (Paint, Files, LVGL demo, Power test), Settings (Display, Sound, GPS & time, Touch/calibration, Storage with USB drive and Update, Battery, About), Files (pictures PNG/BMP/JPEG, WAV player, text), power menu, low-battery overlay. `home NAME` opens a screen (`gps`, `apps`, `settings`, `system`, `paint`, `files`, `calibrate`, `touch`, `demo`, `powertest[:N|:stop]`). A second `home X` hands X to the running instance. `home fwu status\|check\|test\|install [file]` is the self-update CLI (it does **not** check for USB power; only the UI button does) |
 | `gps` | `apps/examples/nuvigps/gps_main.c`, `gps_proto.c` (52 front end), `gps_nav.c` (shared decoder and solver) | `gps start [rawfile]`, `gps stop`, `gps`, `gps sats`, `gps sim [LAT LON [ALT]]` (default Greenwich), `gps replay FILE [speed]`. The service runs as task `gpsd`, priority 80 (below the launcher), because a pthread would die with the NSH command that started it |
 | `prof`, `snap` | `apps/examples/nuvitools` | tick-profiler report; RLE + base64 screenshot to the console (`SNAP ... SNAPEND`) |
 | `paint` | `apps/examples/nuvipaint` | raw `/dev/fb0` + `/dev/input0` finger painting (bring-up test) |
 | `nuvinit` | `apps/examples/nuvinit` | init entry (see section 7) |
 
-Launcher settings file: `/mnt/garmin/nuvi52.cfg` (fallbacks `/mnt/garmin/nuvi52.new`, `/mnt/sd/nuvi52.cfg`). It is
+Launcher settings file: `/mnt/cfg/nuvi52.cfg` (`/mnt/cfg` = `/mnt/garmin`; fallbacks `nuvi52.new` there, `/mnt/sd/nuvi52.cfg`). It is
 written as `.new`, then renamed. Keys: `brightness`, `volume`, `calib a b c d e f`, `indoor`, `gpssim`,
 `screenoff`, `units`, `utcoff`, `batcap`. `/mnt/garmin/utcoff` (written by `nuvi.py settime`) is taken over at start.
 The system clock and the RTC are kept in UTC.
@@ -379,8 +386,8 @@ is broken, the corner-hold loader re-flashes it (section 5, [recovery.md](recove
    for up to ~40 ms while the 16-byte GPS FIFO overflowed. They now share a mutex, and GPS RX uses UART1's interrupt.
    Verify with `gps`: `overruns` must stay 0 while the screen is being touched and the battery is read.
 2. The fixed RAM map (section 3) is spread over about 10 files. Add `arch/arm/src/mt3351/mt3351_rammap.h`.
-3. `nuvihome_main.c` is a 5,500-line monolith (dashboard, settings, files, viewers, paint, calibration, GPS UI, power
-   menu, config I/O). Split it per screen.
+3. `nuvihome_main.c` was one 7,000-line file; since 2026-12-30 each screen has its own (list:
+   [architecture.md](architecture.md) section 5). Runs on the 52, 1390 and 200.
 4. The upstream-NuttX hygiene is not ready for a PR: `CKP()` -> `mt3351_fbdbg()` hooks in
    `sched/init/nx_start.c`, `sched/clock/clock_initialize.c` and `arch/arm/src/common/arm_initialize.c`; an
    LPC31xx comment copied into `ld.script`; MT3351 code in the generic `arm_nommuhead.S`.

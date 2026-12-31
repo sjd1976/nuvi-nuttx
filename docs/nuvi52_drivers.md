@@ -299,7 +299,7 @@ version[32], flags 0, header CRC over bytes 0..59) followed by the region 0x0e i
 
 - The write window is open only during the updater (`fwu_begin()`..`fwu_end()`) under the driver mutex. While an install runs, every other
   operation returns `-EBUSY`.
-- The launcher (`apps/examples/nuvihome/fwu.c`) looks for `nuvi52_update.nvu` in `/mnt/garmin`, then `/mnt/sd`. The UI
+- The launcher (`apps/examples/nuvihome/fwu.c`) looks for `nuvi52_update.nvu` in `/mnt/media` (= `/mnt/garmin`), then `/mnt/sd`. The UI
   requires USB power and blocks Home/Restart during the install, and it renames the file to `.done` afterwards. The
   CLI `home fwu ...` does not check for USB power.
 - A power cut during an install leaves region 0x0e unbootable. Recovery is the corner-hold loader
@@ -340,10 +340,12 @@ bits and no PSTAT2 pause. Otherwise state `pause` with `why=usb_voltage|temperat
 |---|---|
 | `pre` | PSTAT bit 13 or 12: 50 mA. Fault after 30 min (`pre_timeout`). Gauge set to 0. A pack whose protection switch opened (reads ~0-1 V) only recovers if software enables this |
 | `charge` | code from `CHARGER_MA`, rounded down to the steps, max code 5 = 450 mA; `chgma N` changes it at run time. Fault after 8 h (`total_timeout`) |
-| `full` | >= 4150 mV and < 45 mA for 30 s. Recharge below 4000 mV |
-| `fault` | > 4250 mV (`over_voltage`), or > 700 mA for 3 s (`over_current`), or a timeout. Latched until USB is unplugged |
+| `full` | running averages (8 passes) >= 4150 mV and < 45 mA for 30 s. Recharge after 10 passes in a row below 4000 mV |
+| `fault` | > 4250 mV three times with less than 60 s between them (`over_voltage`; each one stops the charger at once, state `pause`), or > 700 mA for 3 s (`over_current`), or a timeout. Latched until USB is unplugged |
 | `off` | no USB power; all timers reset |
 
+- ADC readings are the average of the middle two of four samples: single samples can be far off. After changing this code
+  run `tools/charger_test/run.sh OUTDIR` (the real code against a simulated cell, on the PC).
 - Guard: every `chg_on()` restarts a 5 s NuttX watchdog. If the power thread stalls, the timer callback switches the
   charger off from interrupt context (`guard=` counts trips). The 10 s hardware keepalive covers a dead system.
 - The charge current reading is (sense - battery) x 5 (0.2 ohm). It is only meaningful in normal charging, because

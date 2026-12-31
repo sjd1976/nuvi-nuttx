@@ -20,8 +20,10 @@ staging/
 *.bin
 *.map
 *.nvu
+*.slot
 empty.bin
 preview
+preview200
 tools/nuvi1390/gpssim/sim1390
 tools/nuvi1390/gpssim/replay1390
 tools/gpsnav_host/test_nav
@@ -32,3 +34,4 @@ tools/android/nuvi-bt-proxy/build/
 # Private local agent context (never commit)
 CLAUDE.local.md
 GEMINI.md
+tools/nuvi1390/dualboot_test/test_dualboot

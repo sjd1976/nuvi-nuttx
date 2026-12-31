@@ -15,11 +15,12 @@ run from an SD card the same way, or be installed to its flash with a start menu
 
 | | nüvi 52 | nüvi 1390 | nüvi 350 | nüvi 200 |
 |---|---|---|---|---|
-| Runs from | flash | flash | SD card | SD card, or flash with a start menu (NuttX / Garmin) |
+| Runs from | flash | flash | SD card | SD card, or flash |
+| Start menu: NuttX or Garmin's software | yes | yes | no | yes, when installed to flash |
 | Launcher: clock, settings, Paint, file browser | yes | yes | yes | yes |
 | Music player (MP3) | yes | yes | yes | yes |
 | Weather, Webcams from around the world | yes | yes | yes | yes |
-| Internet | USB (ESP32-S3) | USB (ESP32-S3) or Bluetooth (Android phone or PC) | USB (ESP32-S3) | USB (ESP32-S3) |
+| Internet | USB (PC or ESP32-S3) | USB (PC or ESP32-S3) or Bluetooth (Android phone or PC) | USB (ESP32-S3) | USB (PC or ESP32-S3) |
 | GPS position from the built-in receiver | yes | yes | yes | not confirmed yet |
 | Hands-free calls over Bluetooth | no hardware | answer, reject, mute; no dial-out or phonebook yet | no hardware | no hardware |
 | Battery reading | yes | yes | yes | rough |
@@ -27,7 +28,8 @@ run from an SD card the same way, or be installed to its flash with a start menu
 | Restarts by itself after a crash and keeps a report | yes | yes | yes | yes |
 | Turn-by-turn navigation / maps | no | no | no | no |
 
-"USB (ESP32-S3)" means a small ESP32-S3 board that connects the unit to Wi-Fi. On the 1390, the
+"PC" means a Linux PC running `tools/usbnet_service.py` ([networking](docs/networking.md)). "ESP32-S3" means a small
+board that connects the unit to Wi-Fi. On the 1390, the
 [Android app](tools/android/nuvi-bt-proxy/README.md) shares the phone's connection over Bluetooth instead.
 
 This is a hobby project for hardware you own. It is not a replacement navigator, it does not touch map
@@ -38,8 +40,8 @@ and Bluetooth chips need are extracted on your own machine from Garmin's officia
 
 - **On the 52 and 1390, and on a 200 installed to flash, this replaces the software on your unit.** Back up the unit's GARMIN USB drive first. Going back to stock
   firmware is possible and documented in [docs/recovery.md](docs/recovery.md).
-- **A 200 installed to flash needs a second backup**: its original firmware, read from the unit itself. There is no
-  ready-made script for that, and going back to stock is untested. The SD card start needs none of this.
+- **A 200 installed to flash needs a second backup**: its original firmware, read from the unit itself with
+  `tools/nuvi350/backup200.py` ([how](docs/nuvi350_200.md)). Going back to stock on the 200 is untested. The SD card start needs none of this.
 - **Only one flash area is ever written**, the same one Garmin's own updater replaces. The tools refuse every
   other area, check that both the image and the connected unit are the right model, and only do a dry run unless
   told otherwise. Writing a wrong area could make a unit unrecoverable; those guards exist to prevent exactly that.
@@ -71,7 +73,7 @@ If you prefer to drive it by hand, the same docs are the manual:
 | | |
 |---|---|
 | ![Boot monitors: nüvi 52 v11 and nüvi 1390 m5](docs/images/boot_monitors.jpg) | ![nüvi 1390 launcher](docs/images/nuvi1390_launcher.jpg) |
-| Boot screens on both units, counting down to start NuttX | nüvi 1390 launcher with the Bluetooth Phone app |
+| Boot screens before the start menu was added (52: v11), counting down to start NuttX | nüvi 1390 launcher with the Bluetooth Phone app |
 | ![3D GPS globe on the nüvi 1390](docs/images/nuvi1390_gps_globe.jpg) | ![Hands-free call on the nüvi 1390](docs/images/nuvi1390_phone_call.jpg) |
 | 3D GPS globe (fed by the GPS simulator) | Hands-free call through the Bluetooth chip (number redacted) |
 

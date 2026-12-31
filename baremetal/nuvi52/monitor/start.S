@@ -19,11 +19,16 @@ _start:
     .text
     .arm
 entry:
+    mov     r0, lr                  @ the loader calls in system mode: its lr is banked
     msr     cpsr_c, #0xd3           @ SVC, IRQ+FIQ off
     mov     r1, #0
     mcr     p15, 0, r1, c1, c0, 0   @ MMU, D-cache, I-cache off (as GarminOS)
     mcr     p15, 0, r1, c7, c7, 0   @ invalidate I+D caches
     mcr     p15, 0, r1, c8, c7, 0   @ invalidate TLBs
+    adr     r1, g_entry_regs        @ what the loader passed: r2..r12, lr (the others are not kept)
+    str     r0, [r1, #56]
+    add     r1, r1, #8
+    stmia   r1, {r2-r12}
     mrc     p15, 0, r0, c1, c0, 0
     orr     r0, r0, #0x1000         @ I-cache on
     mcr     p15, 0, r0, c1, c0, 0
@@ -37,6 +42,9 @@ entry:
     ldr     sp, =0x11c00000
     bl      main
 1:  b       1b
+    .global g_entry_regs
+g_entry_regs:
+    .space  60                      @ r0..r14
 
 /* ---- vector table template: copied to 0x00000000 (8 x ldr pc,[pc,#0x18] + 8 addresses) ---- */
     .global vec_template
@@ -136,6 +144,7 @@ irq_restore:
     .balign 2
 magic_a55a: .hword 0xa55a
 hwid:       .hword 0x064d
+            .hword 400              @ version, read by the original firmware's software list
     .balign 4
 lend:       .ascii "LEND"
     .word 0

@@ -73,7 +73,7 @@ bundler can tell: the 52 monitor Makefile even picks `nuttx/nuttx.bin` up by def
 
 ## 4. Monitors and region 0x0e images
 
-### nüvi 52: monitor v11 with NuttX inside (`baremetal/nuvi52/monitor`)
+### nüvi 52: monitor v13 with NuttX inside (`baremetal/nuvi52/monitor`)
 
 ```bash
 make -C baremetal/nuvi52/monitor OS=../../../nuttx/nuttx.bin   # OS is relative to the monitor dir (make -C)
@@ -96,7 +96,8 @@ python3 tools/nuvi1390/mkboot1390.py baremetal/nuvi1390/monitor/m5.bin nuttx/nut
 `mkboot1390.py` asserts the input is an m5 image (`0x10` = `b +4`, `0x14` = `"M5WR"`) and <= `0x1a000` bytes, pads
 to `+0x20000`, appends `{"NXPL", len, crc32, 0x01000000}` + NuttX, pads to even length, appends `0xA55A` and patches
 header word `[+4]` to point at it. It prints size, payload CRC, end address and the image sha256. `make m5_ram.bin`
-builds a RAM-run variant of the monitor for testing with `nuvimon run`.
+builds a RAM-run variant of the monitor for testing with `nuvimon run m5_ram.bin --addr 0x02000000`. Tests:
+`make -C tools/nuvi1390/dualboot_test` (logic), `make -C tools/nuvi1390/dualboot_test emu` (the real binaries in an emulator).
 
 ### Update packages (`tools/mkupdate.py`)
 
@@ -110,7 +111,7 @@ python3 tools/mkupdate.py --test-corrupt FILE.nvu OUTDIR      # bad_{badcrc,shor
 
 `mkupdate.py` refuses an image that fails the loader's structural check for that device (same check as the
 flasher pre-flight and `/dev/fwupdate`). The version string is truncated to 31 bytes. 1390 images must be
-<= 4 MB - 64 (the `/dev/fwupdate` RAM buffer).
+<= 3 MB (they must end before the Garmin slot and fit the updater's test area).
 
 ### Diag images and RAM programs
 
@@ -126,6 +127,8 @@ flasher pre-flight and `/dev/fwupdate`). The version string is truncated to 31 b
 ```bash
 make -C tools/gpsnav_host && tools/gpsnav_host/test_nav -       # "-" = simulated receiver at Greenwich
 make -C tools/nuvi1390/gpssim                                   # sim1390 + replay1390
+tools/folders_test/run.sh OUTDIR                                # /mnt/cfg and /mnt/media, in the NuttX simulator (~1 GB)
+tools/nuvi350/nand_test/run.sh OUTDIR                           # nüvi 200 flash code (configure and build nuvi200:home once)
 ```
 
 What they do: [testing_and_debugging.md](testing_and_debugging.md).

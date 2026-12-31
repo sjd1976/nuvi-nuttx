@@ -24,7 +24,7 @@ HDR = struct.Struct("<8sIIII32sI")
 PROFILES = {
     "52": {"hwid": 1613, "base": 0x10032000, "default_out": "nuvi52_update.nvu", "wrong_hwid": 1712},
     "1390": {"hwid": 972, "base": 0x60000, "default_out": "nuvi1390_update.nvu", "wrong_hwid": 1613,
-             "hwid_half": 0x03CC, "ver_half": 0x0276, "max_image": 0x400000 - 64},
+             "hwid_half": 0x03CC, "ver_half": 0x0276, "max_image": 0x300000},
 }
 HWID_TO_DEV = {p["hwid"]: k for k, p in PROFILES.items()}
 

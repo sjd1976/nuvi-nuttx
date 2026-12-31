@@ -11,8 +11,7 @@
 #include "../lcd.h"
 #ifdef NUVI200      /* nuvi 200 (HWID 660): own file and mark, the 350's /NUTTX.IMG drives other pins */
 #ifdef DUALBOOT200
-#define TITLE "NUVI 200  DUAL BOOT"
-#define VERSION "nuvi200 d3 (dual-boot NAND, stream L)"
+#define VERSION "nuvi200 d5 (dual-boot NAND, ECC, stream L)"
 #else
 #define TITLE "NUVI 200  LOADER p2"
 #define VERSION "nuvi200 p2 (RAM only, stream L, SD boot)"
@@ -42,9 +41,12 @@
 #define RAMWIN_LO 0x10100000u
 #define RAMWIN_HI 0x11f00000u          /* framebuffers start at 0x11fb4fc0 */
 #define SD_MAXLEN (0x11e00000u - RAMWIN_LO)
+#ifndef DUALBOOT200
 #define DIMC 0x8410
 #define GOOD 0x07e0
 #define WARN 0xfd20
+#define BAD  0xf800
+#endif
 
 void *memset(void *d, int v, unsigned n) { volatile uint8_t *p = d; while (n--) *p++ = (uint8_t)v; return d; }
 #ifdef DUALBOOT200
@@ -55,25 +57,33 @@ static struct con con;
 static int privileged = 0, in_prog = 0;
 #ifdef DUALBOOT200
 static int have_lcd = 0, have_usb = 0;
+#define W LW
+#define H LH
+#define FB (con.px)
+#define BS_READY have_lcd
+#include "bootscr200.h"
+#define GOOD BS_OK
+#define WARN BS_AMBER
+#define BAD  BS_ERR
 #endif
 static uint32_t n_cmd = 0, t_start = 0, hb_last = 0;
 static uint16_t hb_n = 0;
 
+#ifdef DUALBOOT200
+/* Row 2 = what is going on (large area), any other row = the status line under the bar. */
+static void line(unsigned row, const char *t, uint16_t fg) { if (row == 2) s2_message(t, fg); else s2_status(t, fg); }
+static void add(const char *t) { s2_add(t); }
+static void addhex(uint32_t v, unsigned n) { s2_addhex(v, (int)n); }
+#else
 static void line(unsigned row, const char *s, uint16_t fg)
 {
-#ifdef DUALBOOT200
-  if (!have_lcd) return;
-#endif
   rect(&con, 8, row * 16, LW - 16, 16, 0);
   at(&con, row, 1); con.fg = fg; str(&con, s);
 }
-static void line_hex(unsigned row, const char *s, uint32_t v, uint16_t fg)
-{
-#ifdef DUALBOOT200
-  if (!have_lcd) return;
+static void add(const char *t) { str(&con, t); }
+static void addhex(uint32_t v, unsigned n) { hex(&con, v, n); }
 #endif
-  line(row, s, fg); hex(&con, v, 8);
-}
+static void line_hex(unsigned row, const char *s, uint32_t v, uint16_t fg) { line(row, s, fg); addhex(v, 8); }
 
 static void cache_sync(void)
 {
@@ -156,13 +166,11 @@ static void command(const uint8_t *c, unsigned n)
   uint32_t addr = n >= 8 ? get32(c + 4) : 0, len = n >= 12 ? get32(c + 8) : 0;
   r[2] = c[2]; r[3] = c[3];
   put32(r + 4, addr);
-#ifdef DUALBOOT200
-  line_hex(14, "last ", n_cmd, WARN);
-  if (have_lcd) { str(&con, " "); hex(&con, c[0], 2); str(&con, " "); hex(&con, addr, 8); }
-  if (n_cmd++ == 0) line(13, "LINK      nuvimon connected", GOOD);
-#else
   line_hex(14, "last ", n_cmd, WARN);                          /* drawn before the command runs */
-  str(&con, " "); hex(&con, c[0], 2); str(&con, " "); hex(&con, addr, 8);
+  add(" "); addhex(c[0], 2); add(" "); addhex(addr, 8);
+#ifdef DUALBOOT200
+  n_cmd++;
+#else
   if (n_cmd++ == 0) line(9, "LINK      nuvimon connected", GOOD);
 #endif
   switch (c[0]) {
@@ -218,7 +226,7 @@ static void command(const uint8_t *c, unsigned n)
     put32(r + 4, got);
     put32(r + 8, crc32_buf((const volatile uint8_t *)(uintptr_t)addr, got));
     ep1_send(r, 12);
-    line_hex(10, got == len ? "LOADED    " : "LOAD CUT  ", got, got == len ? GOOD : 0xf800);
+    line_hex(10, got == len ? "LOADED    " : "LOAD CUT  ", got, got == len ? GOOD : BAD);
     return;
   case 'X':
     r[0] = 'x';
@@ -238,6 +246,14 @@ static void command(const uint8_t *c, unsigned n)
   }
 }
 
+#ifdef DUALBOOT200
+static void usb_row(void)
+{
+  if (s2_menu) return;
+  s2_row(4, "USB", !have_usb ? "not available" : n_config ? "ready, 1209:0004" : "waiting for a PC", !have_usb ? WARN : n_config ? GOOD : BS_DIM);
+}
+#endif
+
 /* One pass of the monitor; RAM programs call it as api->poll(). */
 static void poll(void)
 {
@@ -251,7 +267,7 @@ static void poll(void)
 #ifdef DUALBOOT200
   if (n_reset && !seen_reset)   { seen_reset = 1; }
   if (n_setup && !seen_setup)   { seen_setup = 1; }
-  if (n_config && !seen_config) { seen_config = 1; line(13, "USB       ready, 1209:0004", GOOD); }
+  if (n_config && !seen_config) { seen_config = 1; usb_row(); }
 #else
   if (n_reset && !seen_reset)   { seen_reset = 1;  line(6, "RESET     host found the port", GOOD); }
   if (n_setup && !seen_setup)   { seen_setup = 1;  line(7, "SETUP     host is asking", GOOD); }
@@ -260,7 +276,8 @@ static void poll(void)
   if (!configured) return;
   uint8_t c[64];
   int n = ep1_recv(c);
-  if (n >= 4) command(c, (unsigned)n);
+  /* 0xf5 = network packet still in flight from an ESP32 or PC: not a command, must not stop the countdown */
+  if (n >= 4 && c[0] != 0xf5) command(c, (unsigned)n);
   if (ticks() - hb_last > 2 * TICK_HZ && ep1_tx_idle()) {     /* nobody reading: skip, do not wait */
     uint8_t h[8] = {'h', 0, (uint8_t)hb_n, (uint8_t)(hb_n >> 8)};
     hb_last = ticks();
@@ -268,6 +285,16 @@ static void poll(void)
     if (ep1_send(h, 8)) hb_n++;
   }
 }
+
+#ifdef DUALBOOT200
+static void wait_ms(uint32_t ms, int do_poll)
+{
+  uint32_t t0 = ticks();
+  uint32_t target = (ms * TICK_HZ) / 1000u;
+  while (ticks() - t0 < target)
+    if (do_poll) poll();
+}
+#endif
 
 /* Load while USB is served.  Returns only if NuttX is not started. */
 static void sdboot(void)
@@ -304,11 +331,11 @@ static void sdboot(void)
     if (n_cmd || KEY_DOWN) e = 7;
   }
   if (e) {
-    line(2, "SD card   ", e == 7 ? WARN : 0xf800);
 #ifdef DUALBOOT200
-    if (have_lcd) str(&con, why[e]);
+    line(2, "SD card   ", e == 7 ? WARN : BAD); add(why[e]);
+    wait_ms(2000u, 1);
 #else
-    str(&con, why[e]);
+    line(2, "SD card   ", e == 7 ? WARN : BAD); add(why[e]);
 #endif
     return;
   }
@@ -362,13 +389,6 @@ static void keep_copy(void)
 #define STOCK_BASE    0x10040000u
 #define TRAMP_ADDR    0x11e00000u
 
-#define BTN_X 16u
-#define BTN_W 288u
-#define BTN_H 40u
-#define BTN0_Y 56u
-#define BTN1_Y 104u
-#define BTN2_Y 152u
-
 struct slot_hdr
 {
   char magic[8];
@@ -412,14 +432,6 @@ __asm__(
   "tramp_end:\n"
 );
 
-static void wait_ms(uint32_t ms, int do_poll)
-{
-  uint32_t t0 = ticks();
-  uint32_t target = (ms * TICK_HZ) / 1000u;
-  while (ticks() - t0 < target)
-    if (do_poll) poll();
-}
-
 static int ts_pins_ready(void)
 {
   return (R16(ADC_SYSST) & 1u) != 0u &&
@@ -458,6 +470,7 @@ static int ts_adc_read(int input)
   return -1;
 }
 
+/* 0 = released, 1 = pressed at *sx,*sy, -1 = pressed, but the position is not trusted */
 static int ts_sample(int *sx, int *sy)
 {
   static const int32_t cal[6] =
@@ -467,7 +480,6 @@ static int ts_sample(int *sx, int *sy)
   int x1, x2, x3, y1, y2, zf, zn, r = -1;
   int32_t x, y, px, py;
 
-  if (!ts_pins_ready()) return 0;
   x1 = ts_adc_read(0);
   if (x1 <= TS_MIN) return 0;
 
@@ -485,11 +497,11 @@ static int ts_sample(int *sx, int *sy)
     r = (zn - zf) * TS_RPLATE / zf * y2 / 1024;
 
   if (x3 <= TS_MIN || y1 <= TS_MIN || y2 <= TS_MIN || r < 0 || r >= TS_RMAX)
-    return 0;
+    return -1;
   if (x1 - x2 > TS_TOL || x2 - x1 > TS_TOL ||
       x1 - x3 > TS_TOL || x3 - x1 > TS_TOL ||
       y1 - y2 > TS_TOL || y2 - y1 > TS_TOL)
-    return 0;
+    return -1;
 
   x = (x1 + x2) / 2;
   y = (y1 + y2) / 2;
@@ -555,71 +567,22 @@ static int magic_eq(const char a[8], const char *b)
   return 1;
 }
 
-static void draw_btn(unsigned y, uint16_t color, unsigned row, unsigned col,
-                     const char *label, int selected)
-{
-  if (!have_lcd) return;
-  if (selected)
-    {
-      rect(&con, BTN_X, y, BTN_W, BTN_H, 0xffff);
-      rect(&con, BTN_X + 4, y + 4, BTN_W - 8, BTN_H - 8, 0);
-      at(&con, row, col - 2);
-      con.fg = 0xffff;
-      str(&con, "> ");
-      con.fg = color;
-      str(&con, label);
-    }
-  else
-    {
-      rect(&con, BTN_X, y, BTN_W, BTN_H, color);
-      rect(&con, BTN_X + 2, y + 2, BTN_W - 4, BTN_H - 4, 0);
-      at(&con, row, col);
-      con.fg = color;
-      str(&con, label);
-    }
-}
-
-static void draw_buttons(int sel)
-{
-  draw_btn(BTN0_Y, GOOD,   4, 12, "NUTTX (default)", sel == 0);
-  draw_btn(BTN1_Y, 0x07ff, 7, 14, "GARMIN 3.60",     sel == 1);
-  draw_btn(BTN2_Y, WARN,  10, 14, "USB MONITOR",     sel == 2);
-}
-
-static void draw_menu(int sel)
-{
-  if (!have_lcd) return;
-  rect(&con, 0, 0, LW, LH, 0);
-  rect(&con, 0, 20, LW, 1, 0x07ff);
-  line(0, TITLE, 0x07ff);
-  draw_buttons(sel);
-  line(13, have_usb ? "USB       waiting for host" : "USB       unavailable", have_usb ? DIMC : WARN);
-  line(14, "Tap or switch: short=next hold=go", DIMC);
-}
-
-static int hit_button(int x, int y)
-{
-  if (x < (int)BTN_X || x >= (int)(BTN_X + BTN_W)) return -1;
-  if (y >= (int)BTN0_Y && y < (int)(BTN0_Y + BTN_H)) return 0;
-  if (y >= (int)BTN1_Y && y < (int)(BTN1_Y + BTN_H)) return 1;
-  if (y >= (int)BTN2_Y && y < (int)(BTN2_Y + BTN_H)) return 2;
-  return -1;
-}
-
 static void show_progress(uint32_t done, uint32_t total)
 {
-  if (have_lcd && total > 0)
-    {
-      uint32_t d = total >= 1024u ? (done >> 10) : done;
-      uint32_t t = total >= 1024u ? (total >> 10) : total;
-      unsigned w = t ? (unsigned)((d * 284u) / t) : 0u;
-      if (w > 284u) w = 284u;
-      rect(&con, 16, 209, 288, 14, 0x07ff);
-      rect(&con, 18, 211, 284, 10, 0);
-      if (w > 0) rect(&con, 18, 211, w, 10, GOOD);
-    }
+  static uint32_t last = ~0u;
+  if (total && done >> 14 != last) { last = done >> 14; s2_bar(done, total, GOOD); }
   poll();
 }
+
+static void show_ecc(void)
+{
+  if (!nand_ro_fixed && !nand_ro_bad) return;
+  line_hex(13, "bits corrected ", nand_ro_fixed, WARN);
+  if (nand_ro_bad) { add(" bad "); addhex(nand_ro_bad, 4); }
+}
+
+/* Why the last start failed: shown under the menu that comes back. */
+static const char *boot_err;
 
 static int boot_nuttx(void)
 {
@@ -632,9 +595,9 @@ static int boot_nuttx(void)
       nand_ro_read(&g, SLOT_A_BLK, 0, (uint8_t *)&h, sizeof(h), 0) != 0 ||
       !magic_eq(h.magic, "NV20NUTX"))
     {
-      line(2, "No NAND NuttX; trying SD...", WARN);
+      line(2, "No NuttX in the flash, trying SD ...", WARN);
       sdboot();
-      line(2, "Choose OS or connect PC", WARN);
+      boot_err = "no NuttX in the flash or on SD";
       return -1;
     }
 
@@ -642,7 +605,7 @@ static int boot_nuttx(void)
       h.comp_len == 0u || h.comp_len > 0x002d0000u ||
       h.raw_len == 0u || h.raw_len > 0x00800000u)
     {
-      line(14, "ERR: bad NuttX slot header", 0xf800);
+      boot_err = "bad NuttX slot header";
       return -2;
     }
 
@@ -650,13 +613,15 @@ static int boot_nuttx(void)
   if (nand_ro_read(&g, SLOT_A_BLK, sizeof(h),
                    (uint8_t *)(uintptr_t)COMP_BUF, h.comp_len, show_progress) != 0)
     {
-      line(14, "ERR: NuttX NAND read failed", 0xf800);
+      boot_err = "NuttX NAND read failed";
       return -3;
     }
 
+  show_ecc();
+
   if (crc32_buf((const volatile uint8_t *)(uintptr_t)COMP_BUF, h.comp_len) != h.comp_crc32)
     {
-      line(14, "ERR: NuttX comp CRC mismatch", 0xf800);
+      boot_err = "NuttX in the flash is damaged";
       return -4;
     }
 
@@ -666,14 +631,14 @@ static int boot_nuttx(void)
                            (uint8_t *)(uintptr_t)NUTTX_LOAD, 0x00800000u);
   if (out_len < 0 || (uint32_t)out_len != h.raw_len)
     {
-      line(14, "ERR: NuttX LZ4 failed", 0xf800);
+      boot_err = "NuttX LZ4 failed";
       return -5;
     }
 
   if (crc32_buf((const volatile uint8_t *)(uintptr_t)NUTTX_LOAD, h.raw_len) != h.raw_crc32 ||
       (R32(NUTTX_LOAD) >> 28) != 0xeu)
     {
-      line(14, "ERR: NuttX raw CRC/entry bad", 0xf800);
+      boot_err = "NuttX raw CRC/entry bad";
       return -6;
     }
 
@@ -698,7 +663,7 @@ static int boot_garmin(void)
       nand_ro_read(&g, SLOT_B_BLK, 0, (uint8_t *)&h, sizeof(h), 0) != 0 ||
       !magic_eq(h.magic, "NV20GARM"))
     {
-      line(14, "ERR: Garmin slot missing", 0xf800);
+      boot_err = "Garmin slot missing";
       return -1;
     }
 
@@ -706,7 +671,7 @@ static int boot_garmin(void)
       h.comp_len == 0u || h.comp_len > 0x003d0000u ||
       h.raw_len == 0u || h.raw_len > GARMIN_CAP)
     {
-      line(14, "ERR: bad Garmin slot header", 0xf800);
+      boot_err = "bad Garmin slot header";
       return -2;
     }
 
@@ -714,13 +679,15 @@ static int boot_garmin(void)
   if (nand_ro_read(&g, SLOT_B_BLK, sizeof(h),
                    (uint8_t *)(uintptr_t)COMP_BUF, h.comp_len, show_progress) != 0)
     {
-      line(14, "ERR: Garmin NAND read failed", 0xf800);
+      boot_err = "Garmin NAND read failed";
       return -3;
     }
 
+  show_ecc();
+
   if (crc32_buf((const volatile uint8_t *)(uintptr_t)COMP_BUF, h.comp_len) != h.comp_crc32)
     {
-      line(14, "ERR: Garmin comp CRC mismatch", 0xf800);
+      boot_err = "Garmin in the flash is damaged";
       return -4;
     }
 
@@ -730,19 +697,19 @@ static int boot_garmin(void)
                            (uint8_t *)(uintptr_t)GARMIN_DECOMP, GARMIN_CAP);
   if (out_len < 0 || (uint32_t)out_len != h.raw_len)
     {
-      line(14, "ERR: Garmin LZ4 failed", 0xf800);
+      boot_err = "Garmin LZ4 failed";
       return -5;
     }
 
   if (crc32_buf((const volatile uint8_t *)(uintptr_t)GARMIN_DECOMP, h.raw_len) != h.raw_crc32)
     {
-      line(14, "ERR: Garmin raw CRC mismatch", 0xf800);
+      boot_err = "Garmin raw CRC mismatch";
       return -6;
     }
 
   if (R32(GARMIN_DECOMP) != 0xea000002u)
     {
-      line(14, "ERR: Garmin bad entry word", 0xf800);
+      boot_err = "Garmin bad entry word";
       return -7;
     }
 
@@ -751,14 +718,14 @@ static int boot_garmin(void)
   if (end_ptr < STOCK_BASE || end_ptr - STOCK_BASE + 2u > h.raw_len ||
       R16(GARMIN_DECOMP + (end_ptr - STOCK_BASE)) != 0xa55au)
     {
-      line(14, "ERR: Garmin bad 0xa55a marker", 0xf800);
+      boot_err = "Garmin bad 0xa55a marker";
       return -8;
     }
 
   if (hwid_ptr < STOCK_BASE || hwid_ptr - STOCK_BASE + 2u > h.raw_len ||
       R16(GARMIN_DECOMP + (hwid_ptr - STOCK_BASE)) != 660u)
     {
-      line(14, "ERR: Garmin bad HWID", 0xf800);
+      boot_err = "Garmin bad HWID";
       return -9;
     }
 
@@ -780,138 +747,137 @@ static int boot_garmin(void)
   return 0;
 }
 
-static void activate_btn(int btn, int *sel, int *counting)
+/* ---- start screen, menu, monitor (state machine: common/dualboot.h, shared with the 1390) ---- */
+static uint32_t slot_len[2];                       /* packed bytes in slot A / slot B, 0 = nothing usable there */
+static struct db_pen pen;
+
+/* Only for the screen: boot_nuttx() and boot_garmin() make their own, complete checks. */
+static void look_at_slots(void)
 {
-  *sel = btn;
-  *counting = 0;
-  draw_buttons(btn);
-  if (btn == 0)
+  static struct nand_geom g;
+  static struct slot_hdr h;
+  if (nand_ro_init(&g) != 0) return;
+  for (int i = 0; i < 2; i++)
+    if (nand_ro_read(&g, i ? SLOT_B_BLK : SLOT_A_BLK, 0, (uint8_t *)&h, sizeof(h), 0) == 0 &&
+        magic_eq(h.magic, i ? "NV20GARM" : "NV20NUTX") && h.flags == 1u && h.comp_len <= 0x003d0000u)
+      slot_len[i] = h.comp_len;
+}
+
+static void draw_home(void)
+{
+  s2_home("BOOT MONITOR d5", slot_len[0], slot_len[1], "", BS_DIM);
+  usb_row();
+}
+
+/* The switch that turned the unit on may still be held: it counts only after it was released once. */
+static int key_now(void)
+{
+  static int armed = 0;
+  int k = KEY_DOWN;
+  if (!k) armed = 1;
+  return armed && k;
+}
+
+/* at most every 25 ms; PEN_NONE without touch */
+static int pen_poll(void)
+{
+  static uint32_t last = 0;
+  int x = 0, y = 0, r;
+  if (ticks() - last < TICK_HZ / 40u || !ts_pins_ready()) return PEN_NONE;
+  last = ticks();
+  r = ts_sample(&x, &y);
+  return db_pen_step(&pen, r != 0, r == 1, x, y);
+}
+
+static uint32_t ms_since(uint32_t t0)              /* good for 36 h */
+{
+  uint32_t d = ticks() - t0;
+  return (d >> 15) * 1000u + (((d & 32767u) * 1000u) >> 15);
+}
+
+/* Countdown and menu.  Returns ACT_MON_* when we are to stay in the monitor. */
+static int boot_ui(int from_monitor)
+{
+  struct db_menu m;
+  uint32_t t0 = ticks(), last_ms = 0, cmd0 = n_cmd, drawn = ~0u;
+  int stock = slot_len[1] ? STOCK_READY : STOCK_NONE;
+
+  db_menu_init(&m, 0, 1, from_monitor, key_now());
+  if (!from_monitor) s2_prompt();
+  for (;;)
     {
-      boot_nuttx();
-      line(2, "Choose OS or connect PC", WARN);
-    }
-  else if (btn == 1)
-    {
-      boot_garmin();
-      line(2, "Choose OS or connect PC", WARN);
-    }
-  else
-    {
-      line(2, "USB monitor active", WARN);
-      line(14, "Switch: short=next, hold 1s=go", DIMC);
+      uint32_t ms;
+      int act;
+
+      poll();
+      ms = ms_since(t0);
+      if (ms - last_ms < 10u) continue;
+      last_ms = ms;
+      {
+        int p = pen_poll();
+        struct db_in in = { ms, key_now(), p, pen.x, pen.y, pen.x0, pen.y0, n_cmd != cmd0, stock, 0 };
+        act = db_menu_step(&m, &in);
+      }
+
+      if (act == ACT_OS || act == ACT_STOCK)
+        {
+          boot_err = "it did not start";
+          s2_status("", BS_DIM);
+          if (act == ACT_OS) boot_nuttx(); else boot_garmin();
+          /* back = refused: say why, under the menu */
+          cmd0 = n_cmd;
+          db_menu_open(&m, ms_since(t0));
+          s2_menu = 1; bs_menu_frame(); s2_status(boot_err, BAD);
+          drawn = ~0u;
+          continue;
+        }
+      if (act != ACT_NONE)
+        {
+          draw_home();
+          s2_monitor(act == ACT_MON_HOST ? "a PC is connected" : act == ACT_MON_KEY ? "switch held: NuttX not started" : "waiting for a PC");
+          return act;
+        }
+
+      if (m.state == ST_COUNTDOWN)
+        {
+          uint32_t left = ms < DB_COUNTDOWN_MS ? DB_COUNTDOWN_MS - ms : 0u;
+          if (left / 100u != drawn) { drawn = left / 100u; s2_countdown(left, DB_COUNTDOWN_MS); }
+          continue;
+        }
+      if (!s2_menu) { s2_menu = 1; bs_menu_frame(); drawn = ~0u; }
+      if ((uint32_t)(m.sel | m.confirm << 8) != drawn)
+        {
+          drawn = (uint32_t)(m.sel | m.confirm << 8);
+          bs_menu_entries(m.sel, 1, stock == STOCK_READY, stock == STOCK_READY ? "original software" : "not found", 0, m.confirm);
+        }
     }
 }
 
+#define MON_TOUCH_S 180u
 static void dualboot_loop(int warm)
 {
-  int sel = 0;
-  int counting = !warm;
-  int key_armed = !KEY_DOWN;
-  int key_was_down = 0;
-  int key_fired = 0;
-  uint32_t key_t0 = 0;
-  uint32_t t0 = ticks();
-  uint32_t last_sec = ~0u;
-  uint32_t last_ts = ticks();
-  int have_prev = 0, prev_x = 0, prev_y = 0, prev_btn = -1;
+  uint32_t cmds, busy, since;
+  int key = 1;
+  /* after `reboot` in NuttX: straight to the menu.  A monitor chosen by touch, with no PC, must not empty the battery. */
+  int unasked = boot_ui(warm) == ACT_MON_MENU;
 
-  if (!counting)
-    line(2, "Choose OS or connect PC", WARN);
-
+  if (unasked) s2_status("NuttX starts in 3 min without a PC", BS_HOST);
+  cmds = n_cmd; busy = since = ticks();
   for (;;)
     {
-      int kd;
-
+      int k, open;
       poll();
-      kd = KEY_DOWN;
-      if (!kd)
+      if (n_cmd != cmds) { cmds = n_cmd; busy = ticks(); key = 1; unasked = 0; }
+      if (unasked && ticks() - since > MON_TOUCH_S * TICK_HZ) { unasked = 0; s2_status("", BS_DIM); boot_nuttx(); s2_status(boot_err, BAD); }
+      if (ticks() - busy < TICK_HZ / 2u) continue;           /* hands off while a PC is working with us */
+      k = key_now();
+      open = pen_poll() == PEN_TAP || (k && !key);
+      key = k;
+      if (open)
         {
-          key_armed = 1;
-          if (key_was_down && !key_fired)
-            {
-              sel = (sel + 1) % 3;
-              draw_buttons(sel);
-              line(14, "Switch: short=next, hold 1s=go", DIMC);
-            }
-          key_was_down = 0;
-          key_fired = 0;
-        }
-      else if (key_armed)
-        {
-          if (!key_was_down)
-            {
-              key_was_down = 1;
-              key_t0 = ticks();
-              key_fired = 0;
-              if (counting)
-                {
-                  counting = 0;
-                  key_fired = 1;
-                  line(2, "Choose OS or connect PC", WARN);
-                  line(14, "Switch: short=next, hold 1s=go", WARN);
-                }
-            }
-          else if (!key_fired && (ticks() - key_t0) >= (TICK_HZ * 4u) / 5u)
-            {
-              key_fired = 1;
-              activate_btn(sel, &sel, &counting);
-            }
-        }
-
-      if (counting)
-        {
-          uint32_t elapsed = ticks() - t0;
-          if (n_cmd)
-            {
-              counting = 0;
-              line(2, "Choose OS or connect PC", WARN);
-              line(14, "Countdown stopped by USB", WARN);
-            }
-          else if (elapsed >= 3u * TICK_HZ)
-            {
-              activate_btn(0, &sel, &counting);
-            }
-          else
-            {
-              uint32_t sec = 3u - (elapsed / TICK_HZ);
-              if (sec != last_sec)
-                {
-                  char msg[28] = "Starting NuttX in 0s...";
-                  last_sec = sec;
-                  msg[18] = (char)('0' + sec);
-                  line(2, msg, GOOD);
-                }
-            }
-        }
-
-      if (ticks() - last_ts >= TICK_HZ / 50u)   /* ~20 ms touch poll */
-        {
-          int sx, sy;
-          last_ts = ticks();
-          if (ts_sample(&sx, &sy))
-            {
-              int btn = hit_button(sx, sy);
-              if (have_prev && btn >= 0 && btn == prev_btn &&
-                  sx - prev_x <= 24 && prev_x - sx <= 24 &&
-                  sy - prev_y <= 24 && prev_y - sy <= 24)
-                {
-                  have_prev = 0;
-                  prev_btn = -1;
-                  activate_btn(btn, &sel, &counting);
-                }
-              else
-                {
-                  have_prev = 1;
-                  prev_x = sx;
-                  prev_y = sy;
-                  prev_btn = btn;
-                }
-            }
-          else
-            {
-              have_prev = 0;
-              prev_btn = -1;
-            }
+          unasked = boot_ui(1) == ACT_MON_MENU;
+          if (unasked) s2_status("NuttX starts in 3 min without a PC", BS_HOST);
+          cmds = n_cmd; busy = since = ticks(); key = 1;
         }
     }
 }
@@ -925,10 +891,11 @@ void main(uint32_t cpsr, uint32_t entry_r12)
   privileged = (cpsr & 0x1f) != 0x10;
 #ifdef DUALBOOT200
   hw_cold_init();
-  have_lcd = lcd_open(&con);
+  have_lcd = lcd_open(&con) && !con.portrait;
   t_start = hb_last = ticks();
   have_usb = (udc_start() == 0);
-  draw_menu(0);
+  look_at_slots();
+  draw_home();
   {
     int warm = (entry_r12 == 12u && R32(0x11e42014u) == 1u);
     if (warm) W32(0x11e42014u, 0u);

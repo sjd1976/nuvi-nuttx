@@ -1,0 +1,3 @@
+ifneq ($(CONFIG_EXAMPLES_FOLDERSTEST),)
+CONFIGURED_APPS += $(APPDIR)/examples/folderstest
+endif

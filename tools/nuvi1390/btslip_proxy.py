@@ -1174,6 +1174,9 @@ def main() -> int:
     if args.usb is not None:
         if args.local_ip == "10.0.0.1" and args.peer_ip == "10.0.0.2":
             args.local_ip, args.peer_ip = "10.0.1.1", "10.0.1.2"
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        import usbshare
+        usbshare.hold()
         link = UsbLink(args.usb)
     else:
         link = StreamLink(args.bt_addr, args.channel, args.serial, args.baud)

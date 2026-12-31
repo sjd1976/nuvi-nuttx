@@ -31,6 +31,7 @@ def send(dev, src, dst):
 
 def main(a):
     if len(a) < 2: sys.exit(__doc__)
+    n.usbshare.hold()
     n.select_device("350")
     dev = n.usb.core.find(idVendor=n.VID, idProduct=n.PID) or sys.exit("no nuvi 350 or 200 on USB")
     usb.util.claim_interface(dev, 0)

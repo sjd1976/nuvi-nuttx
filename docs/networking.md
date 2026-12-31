@@ -9,7 +9,7 @@ one of two links:
 | Interface | 1390 `sl1`, others `sl0` | `sl0` |
 | Device | `/dev/usbnet` (`drivers/net/usbslip.c`) | `/dev/btspp` (`sta206x_bc5.c`) |
 | nüvi / gateway | 10.0.1.2 / 10.0.1.1 | 10.0.0.2 / 10.0.0.1 |
-| Other end | `tools/esp32/nuvi-bridge` firmware, or a PC running `btslip_proxy.py --usb` | an Android phone (`tools/android/nuvi-bt-proxy`), or a PC running `tools/nuvi1390/btslip_proxy.py` |
+| Other end | `tools/esp32/nuvi-bridge` firmware, or a PC running `tools/usbnet_service.py` | an Android phone (`tools/android/nuvi-bt-proxy`), or a PC running `tools/nuvi1390/btslip_proxy.py` |
 | Speed | about 50 KB/s | about 8 KB/s |
 
 Both use a packet size (MTU) of 576 bytes and the DNS server 1.1.1.1.
@@ -39,12 +39,14 @@ Hardware, Wi-Fi setup, the remote shell and updates over this link:
 
 Check from a shell: `ifconfig`, `ping -c 3 10.0.1.1` (the ESP32), then `ping -c 3 1.1.1.1`.
 
-Without an ESP32, a Linux PC can take its place for the 350, 200 (`--usb 4`) and 1390 (`--usb 2`), without root:
+Without an ESP32, a Linux PC can take its place for all four units, without root:
 
-    python3 tools/nuvi1390/btslip_proxy.py --usb 4 --ssh-listen ""
+    python3 tools/usbnet_service.py             # as long as it runs
+    python3 tools/usbnet_service.py install     # now and at every login (systemd user service nuvi-usbnet)
 
-It uses the PC's internet connection and prints the console's output. No other program can use the USB console
-meanwhile.
+It serves every nüvi on USB that runs NuttX and asks for the network. `nuvimon.py` and the update scripts take the cable
+from it while they run (`tools/usbshare.py`): the link is off for that long. Log: `journalctl --user -u nuvi-usbnet`. To see
+the console text or the packets, use `tools/nuvi1390/btslip_proxy.py --usb 4 --verbose` (350, 200; 1390: `--usb 2`).
 
 ## 3. Bluetooth link (1390)
 
@@ -82,7 +84,7 @@ While the screen is open it fetches again after 10 minutes, and 20 s after a fai
 
 Places, in this order: the file below, the current GPS position if there is one, then built-in cities.
 
-    # /mnt/garmin/weather.cfg (350, 200: weather.cfg on the SD card): name,latitude,longitude
+    # weather.cfg on the GARMIN drive (350, 200: on the SD card): name,latitude,longitude
     Greenwich,51.48,0.00
 
 The request is plain HTTP: the chosen place, also the GPS position, travels unencrypted, rounded to two decimals (about

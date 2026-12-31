@@ -16,6 +16,8 @@ import zlib
 
 import usb.core
 import usb.util
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import usbshare
 
 VID, PID, EP_OUT, EP_IN = 0x1209, 0x0002, 0x01, 0x81
 TMP_B64 = "/mnt/garmin/.push.b64"
@@ -24,6 +26,7 @@ FAST_BLOCK = 180
 
 class NshUsb:
     def __init__(self, wait=10.0):
+        usbshare.hold()
         end = time.monotonic() + wait
         self.dev = None
         while time.monotonic() < end and self.dev is None:

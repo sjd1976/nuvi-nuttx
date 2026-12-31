@@ -26,6 +26,8 @@ Writes only through 'run' (RAM window only). The 52 monitor refuses the MUSB win
 regions need --force."""
 import argparse, os, struct, sys, time
 import usb.core, usb.util
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import usbshare                                  # asks the internet service (usbnet_service.py) for the cable
 
 VID, PID, EP_OUT, EP_IN = 0x1209, 0x0001, 0x01, 0x81
 KNOWN = [  # (lo, hi, what) — regions the loader / stock firmware are known to access
@@ -90,6 +92,7 @@ def region(a):
 
 class Mon:
     def __init__(self, wait=10):
+        usbshare.hold()
         end = time.monotonic() + wait; self.dev = None
         while time.monotonic() < end and not self.dev:
             self.dev = usb.core.find(idVendor=VID, idProduct=PID); time.sleep(0.05)
@@ -196,7 +199,7 @@ def main():
                 ready = True; break
             if not ready: sys.exit("no reply to L")
             m.dev.write(EP_OUT, img, timeout=10000 + len(img) // 50)
-            for p in m.replies(s_, b"l", timeout=5.0):
+            for p in m.replies(s_, b"l", timeout=5.0 + len(img) / 1e6):          # the monitor CRCs it first
                 if p is None: break
                 if p[1] != 0x80: sys.exit(f"L failed: status {p[1]}, got {struct.unpack_from('<I', p, 4)[0]} bytes")
                 break
@@ -213,9 +216,10 @@ def main():
                 ok = True; break
             if not ok: sys.exit(f"no reply to W at {base+off:#x}")
         s_ = m.cmd("C", 0, base, len(img)); crc = None
-        for p in m.replies(s_, b"c"):
+        for p in m.replies(s_, b"c", timeout=2.0 + len(img) / 1e6):          # ~0.3 s per MB
             if p is None: break
             crc = struct.unpack_from("<I", p, 8)[0]; break
+        if crc is None: sys.exit("no reply to C - not executing")
         want = zlib.crc32(img) & 0xffffffff
         print(f"uploaded {len(img)} bytes to {base:#x} in {time.monotonic()-t0:.2f}s; crc device {crc:#010x} file {want:#010x}", flush=True)
         if crc != want: sys.exit("CRC MISMATCH - not executing")
@@ -326,6 +330,7 @@ def main():
 def console(a):
     """Talk to a RAM program that owns the USB console (NuttX): raw bytes out on EP1 OUT,
     'o' packets in on EP1 IN. No monitor command protocol is used here."""
+    usbshare.hold()
     dev = None
     end = time.monotonic() + 10
     while time.monotonic() < end and not dev:

@@ -9,7 +9,7 @@ applications (LVGL launcher, GPS, tools) build for either one.
 | SoC / CPU | MediaTek MT3351, ARM1136J-S (ARMv6), 468 MHz | ST STA206x "Cartesio", ARM926EJ-S (ARMv5TEJ), ~351 MHz |
 | RAM | 32 MB at `0x10000000` | 64 MB at `0x00000000` |
 | Loader HWID / USB ID | 1613 (`0x064d`) / `091e:0003` | 972 (`0x03cc`) / `091e:0003` |
-| Monitor / USB ID | `usbdebug` v11 / `1209:0001` | `m5` / `1209:0002` |
+| Monitor / USB ID | `usbdebug` v13 / `1209:0001` | `m5` / `1209:0002` |
 | NuttX chip / board dirs | `nuttx/arch/arm/src/mt3351`, `nuttx/boards/arm/mt3351/nuvi52` | `nuttx/arch/arm/src/sta206x`, `nuttx/boards/arm/sta206x/nuvi1390` |
 | Shipping NuttX config | `nuvi52:usbdrive` | `nuvi1390:home` |
 | Internal storage | eMMC on MSDC0 | moviNAND on SDI0 (PL180) |
@@ -35,7 +35,7 @@ nuvi-nuttx/
     examples/nuvinit/            init entry point: starts `home`, then NSH
   baremetal/
     common/                      font.h (bitmap font from tools/mkfont.py), console.h
-    nuvi52/{monitor,diag,ramprog}    monitor v11 (region 0x0e), diag region-0x0e image, RAM test programs
+    nuvi52/{monitor,diag,ramprog}    monitor v13 (region 0x0e), diag region-0x0e image, RAM test programs
     nuvi1390/{monitor,diag,ramprog}  monitor m5 (region 0x0e), diag region-0x0e image, RAM test programs
   tools/                         host tools for both units (--device 52|1390 where it matters)
     nuvimon.py mkupdate.py extract_blobs.py mkfont.py rgb565png.py gpsnav_host/
@@ -70,8 +70,8 @@ power on
 | Monitor link/run address | `0x10032000` | `0x00060000` |
 | Image layout | `usbdebug.bin` = monitor + NuttX linked in by `os_payload.S` (`.incbin`) | `mkboot1390.py`: `m5.bin` padded to `+0x20000`, then `{"NXPL", len, crc32, load=0x01000000}` + NuttX, then `0xA55A` (word `[+4]` patched to point at it) |
 | NuttX load address | `0x10800000` | `0x01000000` |
-| Countdown | 3 s (`BOOT_WAIT`, `baremetal/nuvi52/monitor/main.c`) | 2 s (`autoboot()`, `baremetal/nuvi1390/monitor/main.c`) |
-| Cancels autoboot | touching the screen, any USB command from the host, the `STAY` marker | the power key (GPIO 14), any USB command, the warm flag |
+| Countdown | 5 s (`DB_COUNTDOWN_MS` in `baremetal/common/dualboot.h`, `boot_ui()` in `bootflow.h`) | the same |
+| Cancels autoboot | any USB command, the `STAY` marker, holding the power key 2 s; a touch or key press opens the boot menu | any USB command, the warm flag, holding the power key 2 s; a touch or key press opens the boot menu |
 | Payload check before the jump | none (the payload is part of the monitor image) | CRC32 of the copied payload against the `NXPL` header |
 | "Stay in the monitor" marker | `"STAY"` + complement at `0x11ef0000` (NuttX `reboot bootloader`; survives the watchdog reset) | `"WARM"`,`"M505"` at `0x03dff000` (NuttX `reboot` jumps back to `0x60000` with it set, no reset) |
 
@@ -82,7 +82,7 @@ length, 5 data abort caught, 6 outside the RAM window / already running (1390 al
 
 | Cmd | Meaning | 52 | 1390 |
 |---|---|---|---|
-| `V` | version string | `nuvi52 usbmon v11 (ram loader + autoboot + boot screen)` | `nuvi1390 m5 (gpio29, stream L, reboot R, boot)` |
+| `V` | version string | `nuvi52 usbmon v13 (ram loader + dual boot + factory loader)` | `nuvi1390 m5 (gpio29, stream L, reboot R, boot)` |
 | `P` / `D` | peek32 / dump (arg = width 1/2/4, 56 data bytes per reply) | yes | yes |
 | `W` | write <= 52 bytes into the RAM window | yes | yes |
 | `L` | streamed load: one command, then raw 64-byte packets; reply carries CRC32 | no | yes (`nuvimon run` uses it when the version contains `stream L`) |
@@ -245,11 +245,30 @@ converts measurement blocks in `gps_sta_meas.c` and keeps warm-start state in `g
 
 ### Launcher (`home`)
 
+One LVGL program in `apps/examples/nuvihome/`, one source file per screen or service:
+
+| File | What |
+|---|---|
+| `nuvihome_main.c` | start, main loop, running programs from the drive |
+| `launcher.h` | what the files share: screen size, variables and functions, grouped by the file that owns them |
+| `ui.c` | new screen, back to Home, timers that end with their screen, message box, tile buttons |
+| `settings.c`, `settings_ui.c` | the values, their file and the time zone; the Settings screen |
+| `sound.c`, `power.c`, `diag.c` | clicks and volume; power key, screen on/off, low battery, power menu; slow-redraw reports |
+| `home.c`, `apps.c` | Home screen; Apps screen, wrappers for the screens below, names for `home NAME` |
+| `files.c`, `files.h`, `wavplay.c` | Files with text and picture viewer; its WAV player |
+| `gps_screen.c`, `globe.c` | receiver on/off/simulated, GPS screen; globe drawing |
+| `paint.c`, `touch.c`, `sysinfo.c`, `widgets.c`, `music.c` | one screen each (`touch.c`: touch test and calibration) |
+| `usbdrive.c`, `update.c` | USB drive mode (not on the 350 and 200); software update screen |
+
+The other files there are screens of their own (`tides.c`, `weather.c`, `webcams.c`, `phone.c`, `powertest.c`, ...). A new
+screen: write `open_NAME()` in its own file, declare it in `launcher.h`, add the file to `Makefile` and a tile to
+`g_apps[]` in `apps.c`.
+
 - Home screen: clock/date/GPS state, tiles GPS (if built), Phone (if `nuvibt`), Apps, Settings.
 - Apps: Paint, Files, LVGL demo, Power test.
 - Settings pages: Display, Sound, GPS, Network, Touch (Calibrate), Storage (USB drive, Update), Battery, About.
 - Power key: short press = screen off/on; long press = power menu (Power off, Screen off, Restart, Cancel).
-- Update (Settings -> Storage): shown only if `fwu_find()` finds a valid header in `/mnt/garmin/FWU_FILE` or
+- Update (Settings -> Storage): shown only if `fwu_find()` finds a valid header in `/mnt/media/FWU_FILE` or
   `/mnt/sd/FWU_FILE`; refuses to start without external power; on success renames the file to `.nvu.done` and
   restarts after 5 s.
 
@@ -258,6 +277,7 @@ converts measurement blocks in `gps_sta_meas.c` and keeps warm-start state in `g
 | `home` | start the launcher (one instance; a second `home X` hands `X` to the running one) |
 | `home NAME` | open a screen by name or prefix: `gps`, `phone`, `apps`, `settings`, `system`/`about`, `paint`, `files`, `calibrate`, `touch`, `demo`/`widgets` |
 | `home /mnt/garmin/dir/pic.png` | open Files in that folder and show the picture |
+| `home rundown`, `home rundown:start`, `home rundown:stop` | battery run-down test: open / start / stop |
 | `home powertest`, `home powertest:N`, `home powertest:stop` | power-test screen / start at once with N min per phase / stop |
 | `home fwu status|check|test|install [FILE|ram]` | update CLI (`fwu.c`); runs as its own task, launcher or not |
 
@@ -265,11 +285,33 @@ converts measurement blocks in `gps_sta_meas.c` and keeps warm-start state in `g
 On the 52 that is a watchdog reset and boots the installed image. On the 1390 it is the warm restart into the m5
 copy in RAM, which stays in the monitor; use NSH `reboot 9` to boot the installed image there.
 
-### Files on the GARMIN drive (`/mnt/garmin`)
+### Folders: the same names on every unit
+
+Programs use two folders and never ask which unit they run on. The board start-up code provides them with
+`nuvi_folders(settings, media)` (`nuttx/arch/arm/src/common/nuvi_folders.c`):
+
+| Folder | For | 52, 1390 | 350 | 200 |
+|---|---|---|---|---|
+| `/mnt/cfg` | settings and small state | link to `/mnt/garmin` | link to `/mnt/sd` | its own LittleFS volume in flash; link to `/mnt/sd` if that volume does not mount |
+| `/mnt/media` | everything else: music, pictures, plugins, programs, logs, updates | link to `/mnt/garmin` | link to `/mnt/sd` | link to `/mnt/sd` |
+
+- The links are entries in the NuttX pseudo file system (`CONFIG_FS_LINKS`, selected by the boards). They hold only a
+  name, looked up at each open, so they may point at a volume that is not mounted (yet): opening a file then fails with
+  `ENOENT`. They do not keep a volume busy, so USB drive mode can still unmount it.
+- `/mnt/garmin` and `/mnt/sd` are the real mount points. They keep their names for the PC tools, the shell and the
+  drivers (`crash.txt`, `.bt_pair.bin`, the 350's and 200's clock file).
+- Settings are read from `/mnt/cfg`, then from `/mnt/sd`: the card is the fallback on the 52, and holds the older file on
+  the 200.
+- A new board: mount the volumes, call `nuvi_folders()`, `select FS_LINKS` in `boards/Kconfig`. The apps need no change.
+
+`tools/folders_test/run.sh OUTDIR` tests this on the PC with the NuttX simulator: FAT on a RAM disk, through the links and
+through the real paths, with volumes missing, inserted late, busy and unmounted.
+
+### Files on the GARMIN drive (`/mnt/garmin`; 350, 200: the SD card)
 
 | File | Written by | Content |
 |---|---|---|
-| `nuvi52.cfg` (same name on both boards; 52 fallback `/mnt/sd/nuvi52.cfg`) | `settings_write()` in `nuvihome_main.c`: writes `nuvi52.new`, unlinks the old file, renames (FAT rename does not replace); `settings_load()` falls back to `nuvi52.new` | text lines: `brightness N`, `volume N`, `indoor 0|1`, `gpssim 0|1`, `screenoff MIN`, `units 0|1`, `utcoff MIN`, `batcap N` (52 gauge, 300..900), `calib a b c d e f` |
+| `nuvi52.cfg` (200: `nuvi200.cfg`; in `/mnt/cfg`, fallback `/mnt/sd`) | `settings_write()` in `settings.c`: writes `nuvi52.new`, unlinks the old file, renames (FAT rename does not replace); `settings_load()` falls back to `nuvi52.new` | text lines: `brightness N`, `volume N`, `indoor 0|1`, `gpssim 0|1`, `screenoff MIN`, `units 0|1`, `utcoff MIN`, `batcap N` (52 gauge, 300..900), `calib a b c d e f` |
 | `utcoff` (or `/mnt/sd/utcoff`) | `tools/nuvi52/nuvi.py settime` | minutes local - UTC; imported into `nuvi52.cfg` by the launcher |
 | `nuvi52_update.nvu` / `nuvi1390_update.nvu` | the PC (USB drive mode) | staged update; `.nvu.done` after a successful on-device install |
 | `gpslog.txt`, `gpslog.old` | `gps_sta.c` (1390) | GPS session log: **contains fixes, private** |
@@ -277,6 +319,7 @@ copy in RAM, which stays in the monitor; use NSH `reboot 9` to boot the installe
 | `.bt_pair.bin` | `sta206x_bc5.c` (`bt pairsave`) | Bluetooth link keys: **private** |
 | `btlog.txt` | `bt_vm.c` | VM message log: **private** |
 | `crash.txt` | `sta206x_crash.c` | appended crash records (console tail: review before sharing) |
+| `rundown.txt`, `rundown.old` | `rundown.c` | battery run-down log ([testing_and_debugging.md](testing_and_debugging.md)) |
 | `powerlog.txt` | `powertest.c` | power-test log ([testing_and_debugging.md](testing_and_debugging.md)) |
 
 ## 6. Self-update and crash recovery (summary)
@@ -301,6 +344,7 @@ These live in `nuttx/arch/arm/src/common/`. A fix there reaches both units, so b
 | `nuvi_crash.c` | crash record, `/dev/crash`, `/mnt/garmin/crash.txt` | `mt3351_crash.c` / `sta206x_crash.c`: how hangs are caught and how the unit restarts |
 | `nuvi_touch.c` | touch polling, lift-off filter, calibration, `/dev/input0`, `/dev/tsinject` | `mt3351_touch.c` / `sta206x_touch.c`: reading the panel |
 | `nuvi_fb.c` | `/dev/fb0` | `NUVI_FB_*` in `chip.h` |
+| `nuvi_folders.c` | `/mnt/cfg` and `/mnt/media` (section 5; also 350 and 200) | the board's `*_appinit.c` says where they point |
 
 `tools/fwupdate_test/run.sh OUTDIR` runs the update code on the PC with both units' settings, a simulated card, injected
 read/write faults and damaged files. Run it after every change to `nuvi_fwupdate.c` or to a unit's `g_fwu_ops`.

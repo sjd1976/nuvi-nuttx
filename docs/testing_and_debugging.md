@@ -37,8 +37,8 @@ Note: the module docstring still describes the old read-only 52 monitor; the tab
 
 ## 2. RAM testing from the monitor (no flashing)
 
-1. Get the unit into its monitor: at power-on, cancel the countdown (52: touch the screen during the 3 s; 1390:
-   hold the power key during the 2 s) or just send any `nuvimon` command during the countdown. From a running
+1. Get the unit into its monitor: at power-on, cancel the countdown (hold the power key for 2 s
+   from the countdown on, or touch the screen and choose the USB monitor in the menu) or just send any `nuvimon` command during the countdown. From a running
    NuttX: 52 `reboot bootloader` (or `tools/nuvi52/nuvi.py reboot`); 1390 `reboot` (warm restart, stays in m5).
 2. Run the image:
 
@@ -192,6 +192,18 @@ How to read the output:
 - `--settle` drops the first seconds of each phase (the voltage needs time after a load step); phases with fewer
   than `--min-points` 30 s points, the W phase and invalid phases are skipped.
 
+### Battery run-down test (all units, Settings -> Battery)
+
+Measures the real battery curve (`rundown.c`). Charge to full, open Settings -> Battery -> Run-down test, tap Start, unplug USB.
+Screen and GPS stay on until the battery is empty (hours). Time counts from unplugging; the power key or Stop ends it.
+Console: `home rundown`, `home rundown:start`, `home rundown:stop`.
+
+- Log: `rundown.txt` on the GARMIN drive or SD card, without a card in `/mnt/cfg` (nuvi 200). One line per 30 s:
+  `t=<s on battery> mv=<30 s mean> n= last= pct= ma= load_ma= temp=`; `-` = the unit cannot measure it. `ma` is measured
+  on the 350, `load_ma` is an estimate on the 52. The previous log is kept as `rundown.old`.
+- With this steady load, the charge at a voltage is the time left until the last line, divided by the total time.
+- The percentages shown by the units come from generic lithium-ion curves; none has been checked with a full run yet.
+
 ## 10. Checklist: validating a new image
 
 Do this for the first image from a new tree, toolchain, or config change on either unit.
@@ -215,7 +227,7 @@ Update path:
 
 10. Check mode on the unit (52 `nuvi.py stage` / `fwu check`; 1390 `nuvupdate1390.py FILE.nvu`).
 11. Test mode (`FWU_TEST`) passes.
-12. Install with the pinned sha256; watch the reboot: boot screen -> countdown (52 3 s, 1390 2 s) -> NuttX ->
+12. Install with the pinned sha256; watch the reboot: boot screen -> countdown (5 s) -> NuttX ->
     launcher. `home fwu status` / `cat /dev/fwupdate` shows `bootable=1`.
 13. Power-cycle once and confirm a cold boot from flash (1390: also confirm the launcher's version in Settings ->
     Storage).

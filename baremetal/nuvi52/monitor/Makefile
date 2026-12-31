@@ -7,17 +7,26 @@ OS ?= $(firstword $(wildcard ../../../nuttx/nuttx.bin) /dev/null)
 OSBIN = $(if $(filter /dev/null,$(OS)),empty.bin,$(OS))
 PAD = python3 -I -c "import os,sys;f=sys.argv[1];n=os.path.getsize(f);open(f,'ab').write(b'\xff'*((-n)%256))"
 
-usbdebug.bin: start.S main.c bootscr.c $(FONT_DIR)/font.h os_payload.S link.ld $(OSBIN)
+DEPS = start.S main.c bootscr.c slot52.h emmc52.h stock52.h os_payload.S $(OSBIN) $(addprefix $(FONT_DIR)/,font.h bootui.h bootmenu.h bootscr480.h bootflow.h dualboot.h)
+
+usbdebug.bin: $(DEPS) link.ld
 	$(CC) $(CFLAGS) -T link.ld -DOS_BIN='"$(abspath $(OSBIN))"' start.S main.c os_payload.S -lgcc -o usbdebug.elf
 	arm-none-eabi-objcopy -O binary usbdebug.elf $@
 	@$(PAD) $@
 	sha256sum $@
 
-preview: preview.c bootscr.c $(FONT_DIR)/font.h
+# test build, run from the resident monitor: nuvimon.py run usbdebug_ram.bin --addr 0x11300000
+usbdebug_ram.bin: $(DEPS) link.ld
+	sed 's/0x10032000/0x11300000/' link.ld > ram.ld
+	$(CC) $(CFLAGS) -DRAMBUILD -T ram.ld -DOS_BIN='"$(abspath $(OSBIN))"' start.S main.c os_payload.S -lgcc -o usbdebug_ram.elf
+	arm-none-eabi-objcopy -O binary usbdebug_ram.elf $@
+	rm -f ram.ld
+
+preview: preview.c bootscr.c $(addprefix $(FONT_DIR)/,font.h bootui.h bootmenu.h bootscr480.h dualboot.h)
 	cc -O2 -Wall -Wextra -I$(FONT_DIR) preview.c -o $@
 
 empty.bin:
 	: > $@
 
 clean:
-	rm -f usbdebug.elf usbdebug.bin empty.bin preview
+	rm -f usbdebug.elf usbdebug.bin usbdebug_ram.elf usbdebug_ram.bin ram.ld empty.bin preview

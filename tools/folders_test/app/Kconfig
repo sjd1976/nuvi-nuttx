@@ -1,0 +1,3 @@
+config EXAMPLES_FOLDERSTEST
+	bool "Test of the /mnt/cfg and /mnt/media links (tools/folders_test)"
+	default y

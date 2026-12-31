@@ -20,7 +20,9 @@ img += bytes(len(img) & 1)
 end = 0x60000 + len(img)
 img += struct.pack('<H', 0xa55a)
 struct.pack_into('<I', img, 4, end)
-assert len(img) <= 16 * 1024 * 1024 - 0x10000, 'too big for region 0x0e'
+# the in-OS updater also needs the image to fit its 3 MB test area; sectors 0x4600.. (+4 MB) may hold the
+# original firmware's copy (baremetal/nuvi1390/monitor/slot1390.h)
+assert len(img) <= 3 * 1024 * 1024, 'too big: must stay below 3 MB'
 open(out, 'wb').write(img)
 print(f'{out}: {len(img)} bytes, payload {len(p)} B crc {zlib.crc32(p) & 0xffffffff:08x}, end {end:#x}, '
       f'sha256 {hashlib.sha256(img).hexdigest()}')
