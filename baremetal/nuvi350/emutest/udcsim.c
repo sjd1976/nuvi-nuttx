@@ -1,7 +1,9 @@
 /* Runs the real monitor ldr.bin under qemu-arm with a simulated OMAP1 USB device controller and PC.
  * Every peripheral access faults and is decoded here: a wrong width, an access without the right
  * endpoint selected, or a write outside the USB block / OTG_CTRL ends the test with an error.
- * argv: ldr.bin testprog.bin out.raw normal|noxcvr */
+ * argv: ldr.bin testprog.bin out.raw normal|noxcvr
+ *       nuvi 350 start menu, no PC: menu (a touch opens it) | monitor (then touch "USB monitor") | key (button opens it)
+ *       | nocard (the countdown ends, there is no card) */
 #include <stdint.h>
 typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8;
 static long sc(long n, long a, long b, long c, long d, long e, long f)
@@ -26,6 +28,7 @@ static void done(int code)
   sc(4, fd, (long)(FB + 32), 153600, 0, 0, 0);
   sc(248, code, 0, 0, 0, 0, 0); for (;;) ;
 }
+static int ui;                                  /* start menu test without a PC: 0 = none, else a letter for the mode */
 static void bad(const char *why, u32 v) { outx(why, v); outx("  at host step ", g_step); done(1); }
 void *memset(void *d, int v, unsigned n) { volatile u8 *p = d; while (n--) *p++ = (u8)v; return d; }
 void *memcpy(void *d, const void *s, unsigned n) { volatile u8 *p = d; const u8 *q = s; while (n--) *p++ = *q++; return d; }
@@ -36,6 +39,7 @@ static void pc_step(void);
 static struct ep e[2][2];                       /* [endpoint][IN] */
 static u16 ep_num, syscon1, irq, devstat, rxcfg[16] = {0x3001}, txcfg[16];
 static u32 otg_ctrl, t32;
+static u32 ms(void) { return t32 / 33; }
 static u8 setup[8]; static int setup_rd, stalled, hwcfg, noxcvr, wedged;
 static struct ep *sel(void)
 {
@@ -58,7 +62,7 @@ static u32 udc_rd(u32 o, int w)
   case 0x18: return syscon1;
   case 0x20: return devstat;
   case 0x24: return wedged ? 0x123 : (t32 >> 5) & 0x7ff;
-  case 0x30: pc_step(); return irq;
+  case 0x30: if (!ui) pc_step(); return irq;
   case 0x34: return (irq & 0x20 ? 0x100 : 0) | (irq & 0x10 ? 1 : 0);
   }
   if (o >= 0x80 && o < 0xc0) return rxcfg[(o - 0x80) / 4];
@@ -219,10 +223,56 @@ static void pc_step(void)
 #define T0 0x051438efu
 #define T1 0x0605093fu
 #endif
+#ifndef NUVI200
+/* ---- nuvi 350: the user, and the touch controller on SPI (mode, position and pen line as the driver expects them) ---- */
+static u32 spi_tx, spi_n, spi_v, cs_low;
+static int pen_at(int *x, int *y)
+{
+  u32 t = ms();
+  if ((ui == 'm' || ui == 'o') && t > 1000 && t < 1200) { *x = 40; *y = 220; return 1; }
+  if (ui == 'o' && t > 2000 && t < 2200) { *x = 160; *y = 160; return 1; }
+  if (ui == 'm' && t > 2000 && t < 2200) { *x = 240; *y = 90; return 1; }      /* Garmin: not available here */
+  return 0;
+}
+static u32 spi_rd(u32 a)
+{
+  int x = 0, y = 0;
+  switch (a & 0xff) {
+  case 0x24: return noxcvr ? 0 : 0x0b;
+  case 0x28: return 0x8000;
+  case 0x2c: return 0;
+  case 0x30: return 3;
+  case 0x38:
+    if (!cs_low) bad("SPI read without chip select ", a);
+    if (!(spi_n & 1)) return 0;                  /* the dummy read before each byte */
+    pen_at(&x, &y);
+    { int rx = (16406457 - 65536 * y) / 4250, ry = (22051236 - 65536 * x - 34 * rx) / 5611;
+      spi_v = (u32)((spi_tx == 0xd1 ? rx : spi_tx == 0x91 ? ry : 0) << 3) & 0xffff; }
+    { u32 b = spi_n == 1 ? spi_v >> 8 : spi_v & 0xff; return b; }
+  }
+  bad("unexpected SPI read at ", a); return 0;
+}
+static void spi_wr(u32 a, u32 v)
+{
+  static u32 tx;
+  if ((a & 0xff) == 0x34) { tx = v; return; }
+  if ((a & 0xff) != 0x2c) bad("unexpected SPI write at ", a);
+  if (v & 2) { spi_tx = tx; spi_n = 0; } else spi_n++;
+}
+#endif
 /* ---- trapped peripheral access ---- */
 static u32 mmio_rd(u32 a, int w)
 {
-  if (a == 0xfffbc410u) { pc_step(); return t32 += 16; }
+  if (a == 0xfffbc410u) {
+    if (!ui) pc_step(); else if (ms() > (ui == 'n' ? 8000u : 3500u)) { done(0); }
+    return t32 += 16;
+  }
+#ifndef NUVI200
+  if (a >= 0xfffb0c00u && a < 0xfffb0d00u && w == 4) return spi_rd(a);
+  if (a == 0xfffbe434u && w == 4) return 1u << 14;
+  if (a == 0xfffbe430u && w == 4) return cs_low ? 0 : 2;
+  if (a == 0xfffbe42cu && w == 4) { int x, y; return (pen_at(&x, &y) ? 0 : 1u << 14) | (ui == 'k' && ms() > 1000 && ms() < 1200 ? 0 : 8); }
+#endif
   if (a >= 0xfffb4000u && a < 0xfffb4100u) return udc_rd(a - 0xfffb4000u, w);
   if (a == 0xfffb7810u && w == 2) return 0x80;    /* SD host without a card: command timeout */
   if (a == 0xfffe1080u && w == 4) return 0;
@@ -240,6 +290,12 @@ static u32 mmio_rd(u32 a, int w)
 }
 static void mmio_wr(u32 a, u32 v, int w)
 {
+#ifndef NUVI200
+  if (a >= 0xfffb0c00u && a < 0xfffb0d00u && w == 4 && !noxcvr) { spi_wr(a, v); return; }
+  if ((a == 0xfffbe4b0u || a == 0xfffbe4f0u) && w == 4 && v == 2 && !noxcvr) { cs_low = a == 0xfffbe4b0u; return; }
+  if (noxcvr && a >= 0xfffb7800u && a < 0xfffb7840u && w == 2) return;      /* SD card: does not need USB */
+  if (noxcvr && a == 0xfffe1080u && w == 4 && v == 1u << 23) return;
+#endif
   if (noxcvr) bad("wrote hardware although USB setup is unknown ", a);
   if (a >= 0xfffb4000u && a < 0xfffb4100u) { udc_wr(a - 0xfffb4000u, v, w); return; }
   if (a == 0xfffb040cu && w == 4) { if (v != (otg_ctrl | 0x40000)) bad("other OTG bits changed ", v); otg_ctrl = v; return; }
@@ -269,6 +325,7 @@ void cmain(u32 *sp)
 {
   char **argv = (char **)(sp + 1);
   g_out = argv[3]; noxcvr = argv[4][0] == 'n' && argv[4][2] == 'x';
+  ui = argv[4][0] == 'k' ? 'k' : argv[4][0] == 'm' ? (argv[4][1] == 'o' ? 'o' : 'm') : argv[4][0] == 'n' && argv[4][2] == 'c' ? 'n' : 0;
   map(0x10040000, 0x20000); map(0x10100000, 0x200000); map(FB & ~4095u, 0x27000);
   sc(3, sc(5, (long)argv[1], 0, 0, 0, 0, 0), 0x10040000, 0x20000, 0, 0, 0);
 #ifdef NUVI200      /* the loader keeps a copy for `reboot`; the file itself goes behind it, to compare */

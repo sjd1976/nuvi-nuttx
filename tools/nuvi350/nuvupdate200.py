@@ -34,19 +34,20 @@ VID, PID, EP_OUT, EP_IN = 0x1209, 0x0004, 0x01, 0x81
 NUTTX_LOAD = 0x10100000
 FWU_BUF = 0x11C00000
 SLOT_A_MAX = 15 * 0x20000  # 1,966,080 B (phys 0x18..0x26)
+UNIT, MAGIC_OS, SLOT_A_BLK = "200", b"NV20NUTX", 0x18
 HDR_FMT = "<8sIIIIIII28s"
 
 
 def log(*a):
-    print("nuvupdate200:", *a, flush=True)
+    print(f"nuvupdate{UNIT}:", *a, flush=True)
 
 
 def build_slot_a(nuttx_raw, label):
     if len(nuttx_raw) < 100000 or (nuttx_raw[3] >> 4) != 0xE:
         sys.exit("nuttx.bin does not look like a valid ARM NuttX image")
     boards = set(re.findall(rb"NUVI-BOARD:(\d+);", nuttx_raw))
-    if boards != {b"200"}:
-        sys.exit(f"wrong board marker {sorted(boards)}, expected [b'200']")
+    if boards != {UNIT.encode()}:
+        sys.exit(f"wrong board marker {sorted(boards)}, expected {UNIT}")
 
     comp = lz4.block.compress(
         nuttx_raw, mode="high_compression", compression=9, store_size=False
@@ -58,7 +59,7 @@ def build_slot_a(nuttx_raw, label):
     comp_crc = zlib.crc32(comp) & 0xFFFFFFFF
     hdr = struct.pack(
         HDR_FMT,
-        b"NV20NUTX",
+        MAGIC_OS,
         1,
         1,
         NUTTX_LOAD,
@@ -72,7 +73,7 @@ def build_slot_a(nuttx_raw, label):
     if len(slot) > SLOT_A_MAX:
         sys.exit(
             f"Slot A payload too large: {len(slot)} B > {SLOT_A_MAX} B "
-            "(phys 0x27..0x2e reserved for /mnt/cfg)"
+            "(the next 1 MB is /mnt/cfg)"
         )
     return slot, raw_crc, comp_crc
 
@@ -188,9 +189,9 @@ def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("nuttx", help="nuvi200:home nuttx.bin")
-    ap.add_argument("--label", default="NuttX nuvi200:home")
-    ap.add_argument("--install", action="store_true", help="write Slot A (phys 0x18..0x26)")
+    ap.add_argument("nuttx", help=f"nuvi{UNIT}:home nuttx.bin")
+    ap.add_argument("--label", default=f"NuttX nuvi{UNIT}:home")
+    ap.add_argument("--install", action="store_true", help="write Slot A")
     ap.add_argument("--expect-sha256", default="", help="required Slot A payload sha256 for --install")
     ap.add_argument("--confirm", default="", help="must be 'write' for --install")
     ap.add_argument("--reboot", action="store_true", help="send 'reboot 9' after install")
@@ -204,7 +205,7 @@ def main():
 
     log(f"nuttx.bin : {len(nuttx_raw)} B  crc={raw_crc:08x}  sha256={nuttx_sha}")
     log(
-        f"Slot A    : {len(slot_a)} B ({nblks}/15 blks, phys 0x18..0x{0x18 + nblks - 1:02x})  "
+        f"Slot A    : {len(slot_a)} B ({nblks}/15 blks, phys 0x{SLOT_A_BLK:02x}..0x{SLOT_A_BLK + nblks - 1:02x})  "
         f"crc={comp_crc:08x}  sha256={slot_sha}"
     )
 
@@ -219,7 +220,7 @@ def main():
     dev = Dev()
     mode, ver = dev.probe_mode()
     if mode != "mon":
-        log("device appears to be in NuttX; sending warm reboot into dual200...")
+        log("device appears to be in NuttX; sending warm reboot into the start menu...")
         dev.nsh_send("")
         dev.nsh_wait(0.5)
         dev.nsh_send("reboot")
@@ -229,8 +230,11 @@ def main():
         mode, ver = dev.probe_mode()
         if mode != "mon":
             dev.close()
-            sys.exit("did not reach dual200 monitor after reboot")
+            sys.exit("did not reach the monitor of the start menu after reboot")
     log(f"monitor: {ver}")
+    if not ver.startswith("nuvi" + UNIT):
+        dev.close()
+        sys.exit(f"this is not a nuvi {UNIT}")
 
     log("staging Slot A payload and RAM-booting nuttx.bin...")
     dev.load(FWU_BUF, slot_a)

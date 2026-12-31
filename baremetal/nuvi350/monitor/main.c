@@ -1,14 +1,23 @@
-/* nuvi 350 USB RAM monitor "p4": same command protocol as the 1390's m5 (see
+/* nuvi 350 USB RAM monitor "p5": same command protocol as the 1390's m5 (see
  * baremetal/nuvi1390/monitor/main.c), device 1209:0004, interface 0, EP1 OUT / EP1 IN, 64 bytes.
  *  V version | P peek32 | D dump | W write <= 52 | C crc32 | L stream load | X call | 'h' heartbeat every 2 s
  * st: 0 ok, 1 refused address, 2 alignment/width, 3 length, 6 outside the RAM window / already running,
  *     7 load timed out, 9 not supported (R: use the RESET button).
  * There is no abort handler yet (vectors sit in ROM while the MMU is off), so reads are limited to
  * RAM and the OMAP peripheral page range, without the USB controller itself.
- * At power-on it loads /NUTTX.IMG (nuvi 200: /NUVI200.IMG) from the SD card and starts it after 3 s (sdboot.h).  Any command from
- * the PC or the power button keeps the monitor; so does a missing or damaged file.
+ * At power-on the nuvi 350 (SDMENU) shows the 200's start menu and starts /NUTTX.IMG from the SD card after 5 s.  The
+ * dual-boot versions (DUALBOOT200, DUALBOOT350) are installed to flash and start NuttX or Garmin from there.  The
+ * nuvi 200's card loader has no menu: /NUVI200.IMG after 3 s (sdboot.h), a PC command or the power switch keeps the monitor.
  * Writes: framebuffer, USB controller, RAM window, own image. No flash, clocks or power. */
 #include "../lcd.h"
+#if defined(DUALBOOT200) || defined(DUALBOOT350)
+#define DUALBOOT                       /* installed to flash: NuttX and Garmin's software in region 0x0e */
+#elif !defined(NUVI200)
+#define SDMENU                         /* the start menu, loading from the SD card */
+#endif
+#if defined(SDMENU) || defined(DUALBOOT)
+#define MENU
+#endif
 #ifdef NUVI200      /* nuvi 200 (HWID 660): own file and mark, the 350's /NUTTX.IMG drives other pins */
 #ifdef DUALBOOT200
 #define VERSION "nuvi200 d5 (dual-boot NAND, ECC, stream L)"
@@ -22,18 +31,20 @@
 #define KEY_DOWN (!(R32(0xfffbb42cu) & 1))    /* power switch, GPIO3.0 */
 #define RESETLINE "Garmin: card out, RESET (bottom)"
 #else
-#define TITLE "NUVI 350  LOADER p4"
-#define VERSION "nuvi350 p4 (RAM only, stream L, SD boot)"
+#ifdef DUALBOOT350
+#define VERSION "nuvi350 d5 (dual-boot NAND, ECC, stream L)"
+#else
+#define VERSION "nuvi350 p5 (RAM only, stream L, SD boot, menu)"
+#endif
 #define IMG_NAME83 "NUTTX   IMG"
 #define IMG_NAME "NUTTX.IMG"
 #define IMG_MAGIC0 0x3335564eu         /* "NV53" */
 #define KEY_DOWN (!(R32(0xfffbe42cu) & 8))    /* power button, GPIO1.3 */
-#define RESETLINE "Garmin: card out, RESET (antenna)"
 #endif
 #include "udc.h"
 #include "sdboot.h"
 #include "sdhost.h"
-#ifdef DUALBOOT200
+#ifdef DUALBOOT
 #include "lz4.h"
 #include "nand_ro.h"
 #endif
@@ -41,7 +52,7 @@
 #define RAMWIN_LO 0x10100000u
 #define RAMWIN_HI 0x11f00000u          /* framebuffers start at 0x11fb4fc0 */
 #define SD_MAXLEN (0x11e00000u - RAMWIN_LO)
-#ifndef DUALBOOT200
+#ifndef MENU
 #define DIMC 0x8410
 #define GOOD 0x07e0
 #define WARN 0xfd20
@@ -49,17 +60,21 @@
 #endif
 
 void *memset(void *d, int v, unsigned n) { volatile uint8_t *p = d; while (n--) *p++ = (uint8_t)v; return d; }
-#ifdef DUALBOOT200
+#ifdef MENU
 void *memcpy(void *d, const void *s, unsigned n) { volatile uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
 #endif
 
 static struct con con;
 static int privileged = 0, in_prog = 0;
-#ifdef DUALBOOT200
+#ifdef MENU
 static int have_lcd = 0, have_usb = 0;
 #define W LW
 #define H LH
+#ifndef NUVI200                        /* its panel scans in portrait */
+#define BS_AT(x, y) (&con.px[con.portrait ? (x) * LH + (y) : (y) * LW + (x)])
+#else
 #define FB (con.px)
+#endif
 #define BS_READY have_lcd
 #include "bootscr200.h"
 #define GOOD BS_OK
@@ -69,7 +84,7 @@ static int have_lcd = 0, have_usb = 0;
 static uint32_t n_cmd = 0, t_start = 0, hb_last = 0;
 static uint16_t hb_n = 0;
 
-#ifdef DUALBOOT200
+#ifdef MENU
 /* Row 2 = what is going on (large area), any other row = the status line under the bar. */
 static void line(unsigned row, const char *t, uint16_t fg) { if (row == 2) s2_message(t, fg); else s2_status(t, fg); }
 static void add(const char *t) { s2_add(t); }
@@ -145,7 +160,7 @@ static uint32_t stream_load(uint8_t *d, uint32_t len)
 /* Live rows: they stop changing if the monitor hangs, and keep the state it hung in. */
 static void live(void)
 {
-#ifdef DUALBOOT200
+#ifdef MENU
   return;
 #else
   static uint32_t last = 0;
@@ -168,7 +183,7 @@ static void command(const uint8_t *c, unsigned n)
   put32(r + 4, addr);
   line_hex(14, "last ", n_cmd, WARN);                          /* drawn before the command runs */
   add(" "); addhex(c[0], 2); add(" "); addhex(addr, 8);
-#ifdef DUALBOOT200
+#ifdef MENU
   n_cmd++;
 #else
   if (n_cmd++ == 0) line(9, "LINK      nuvimon connected", GOOD);
@@ -246,7 +261,7 @@ static void command(const uint8_t *c, unsigned n)
   }
 }
 
-#ifdef DUALBOOT200
+#ifdef MENU
 static void usb_row(void)
 {
   if (s2_menu) return;
@@ -258,13 +273,13 @@ static void usb_row(void)
 static void poll(void)
 {
   static unsigned seen_reset = 0, seen_setup = 0, seen_config = 0;
-#ifdef DUALBOOT200
+#ifdef MENU
   if (!have_usb) return;
 #endif
   ep0_poll();
   udc_watch();
   live();
-#ifdef DUALBOOT200
+#ifdef MENU
   if (n_reset && !seen_reset)   { seen_reset = 1; }
   if (n_setup && !seen_setup)   { seen_setup = 1; }
   if (n_config && !seen_config) { seen_config = 1; usb_row(); }
@@ -286,7 +301,7 @@ static void poll(void)
   }
 }
 
-#ifdef DUALBOOT200
+#ifdef DUALBOOT
 static void wait_ms(uint32_t ms, int do_poll)
 {
   uint32_t t0 = ticks();
@@ -296,6 +311,7 @@ static void wait_ms(uint32_t ms, int do_poll)
 }
 #endif
 
+#ifndef SDMENU
 /* Load while USB is served.  Returns only if NuttX is not started. */
 static void sdboot(void)
 {
@@ -331,20 +347,19 @@ static void sdboot(void)
     if (n_cmd || KEY_DOWN) e = 7;
   }
   if (e) {
-#ifdef DUALBOOT200
     line(2, "SD card   ", e == 7 ? WARN : BAD); add(why[e]);
+#ifdef DUALBOOT
     wait_ms(2000u, 1);
-#else
-    line(2, "SD card   ", e == 7 ? WARN : BAD); add(why[e]);
 #endif
     return;
   }
   cache_sync();
   ((uint32_t (*)(const struct api *))(uintptr_t)RAMWIN_LO)(&g_api);
 }
+#endif
 
-#ifdef NUVI200
-/* With a PC connected a real reset ends in the stock USB drive mode.  Leave a copy of this image where NuttX looks for
+#if defined(NUVI200) || defined(DUALBOOT)
+/* With a PC connected a real reset ends in the stock USB drive mode (nuvi 200).  Leave a copy of this image where NuttX looks for
  * it on `reboot` (OMAP_WARM_BASE in chip.h).  First thing in main(), while the data is still as loaded. */
 static void keep_copy(void)
 {
@@ -358,10 +373,12 @@ static void keep_copy(void)
 }
 #endif
 
-#ifdef DUALBOOT200
+#ifdef MENU
 #define W16(a, v) (*(volatile uint16_t *)(uintptr_t)(a) = (uint16_t)(v))
 #define W32(a, v) (*(volatile uint32_t *)(uintptr_t)(a) = (uint32_t)(v))
 
+#ifdef NUVI200
+/* ---- nuvi 200: panel on the converter of the SoC ---- */
 #define G1_BASE       0xfffbe400u
 #define G3_BASE       0xfffbb400u
 #define GPIO_OUT_CLR  0xb0u
@@ -379,58 +396,6 @@ static void keep_copy(void)
 #define TS_RMAX       1000
 #define TS_TOL        16
 #define TS_ZIN        3
-
-#define SLOT_A_BLK    0x18u            /* region 0x0e offset 0x020000 */
-#define SLOT_B_BLK    0x2fu            /* region 0x0e offset 0x300000 */
-#define COMP_BUF      0x11000000u
-#define NUTTX_LOAD    0x10100000u
-#define GARMIN_DECOMP 0x10800000u
-#define GARMIN_CAP    0x00780000u
-#define STOCK_BASE    0x10040000u
-#define TRAMP_ADDR    0x11e00000u
-
-struct slot_hdr
-{
-  char magic[8];
-  uint32_t version;
-  uint32_t flags;
-  uint32_t load_addr;
-  uint32_t raw_len;
-  uint32_t raw_crc32;
-  uint32_t comp_len;
-  uint32_t comp_crc32;
-  char label[28];
-};
-
-extern const uint32_t tramp_start[];
-extern const uint32_t tramp_end[];
-
-__asm__(
-  ".text\n"
-  ".align 2\n"
-  ".global tramp_start\n"
-  ".global tramp_end\n"
-  "tramp_start:\n"
-  "  msr cpsr_c, #0xd3\n"
-  "  mov r4, r0\n"
-  "  mov r5, r1\n"
-  "  mov r6, r2\n"
-  "  mov r7, r1\n"
-  "1:\n"
-  "  ldr r3, [r4], #4\n"
-  "  str r3, [r5], #4\n"
-  "  subs r6, r6, #1\n"
-  "  bne 1b\n"
-  "  mov r3, #0\n"
-  "  mcr p15, 0, r3, c7, c5, 0\n"
-  "  mov r8, #0\n"
-  "  mov r9, #0\n"
-  "  mov r10, #0\n"
-  "  mov r11, #0\n"
-  "  mov r12, #0\n"
-  "  bx r7\n"
-  "tramp_end:\n"
-);
 
 static int ts_pins_ready(void)
 {
@@ -512,7 +477,7 @@ static int ts_sample(int *sx, int *sy)
   return 1;
 }
 
-static void hw_cold_init(void)
+static void screen_cold_init(void)
 {
   /* 1. Backlight (Timer 3 at 0xfffb2400): 70% PWM if boot block left it stopped. */
   if (R32(0xfffb242cu) == (uint32_t)-60000u &&
@@ -542,8 +507,189 @@ static void hw_cold_init(void)
   if ((R32(G1_BASE + GPIO_DIR) & G1_TS_PINS) == 0u &&
       (R32(G3_BASE + GPIO_DIR) & G3_TS_PINS) == 0u)
     ts_mode(0);
+}
 
-  /* 3. USB OTG + EP0 (0xfffb0400 / 0xfffb4000): exact sequence from boot block. */
+#else
+/* ---- nuvi 350: touch controller TSC2046, as in omap16xx_touch.c ---- */
+#define SPI_SYSC      0xfffb0c10u
+#define SPI_SYSST     0xfffb0c14u
+#define SPI_SET1      0xfffb0c24u
+#define SPI_SET2      0xfffb0c28u
+#define SPI_CTRL      0xfffb0c2cu
+#define SPI_DSR       0xfffb0c30u
+#define SPI_TX        0xfffb0c34u
+#define SPI_RX        0xfffb0c38u
+#define G1_IN         0xfffbe42cu
+#define G1_OUT        0xfffbe430u
+#define G1_DIR        0xfffbe434u
+#define G1_CLR        0xfffbe4b0u
+#define G1_SET        0xfffbe4f0u
+#define TS_CS         (1u << 1)
+#define TS_PEN        (1u << 14)
+#define TS_TOL        60
+
+static int ts_pins_ready(void)
+{
+  uint32_t dir = R32(G1_DIR);
+  return R32(SPI_SET1) == 0x0bu && R32(SPI_SET2) == 0x8000u && !(R32(SPI_CTRL) & 3u) &&
+         (dir & TS_PEN) && !(dir & TS_CS) && (R32(G1_OUT) & TS_CS);
+}
+
+static int spi_run(uint32_t tx, uint32_t ctrl, uint32_t done)
+{
+  W32(SPI_TX, tx);
+  W32(SPI_CTRL, ctrl);
+  for (int i = 0; i < 4000; i++) if (R32(SPI_DSR) & done) return 1;
+  return 0;
+}
+
+static int tsc_convert(uint32_t cmd)               /* 12 bits, -1 = no answer */
+{
+  uint32_t v = 0;
+  if (!spi_run(cmd, 15u << 2 | 2u, 2u)) return -1;
+  for (int i = 0; i < 2; i++) {
+    (void)R32(SPI_RX);                             /* what the write clocked in */
+    if (!spi_run(0, 7u << 2 | 1u, 1u)) return -1;
+    v = v << 8 | (R32(SPI_RX) & 0xffu);
+  }
+  return (int)(v >> 3 & 0xfffu);
+}
+
+/* 0 = released, 1 = pressed at *sx,*sy, -1 = pressed, but the position is not trusted */
+static int ts_sample(int *sx, int *sy)
+{
+  static const int32_t cal[6] = { -34, -5611, 22051236, -4250, -92, 16406457 };   /* one unit, from omap16xx_touch.c */
+  int x1, x2, y1, y2, px, py;
+  if (R32(G1_IN) & TS_PEN) return 0;
+  W32(G1_CLR, TS_CS);
+  tsc_convert(0xd1); x1 = tsc_convert(0xd1); x2 = tsc_convert(0xd1);
+  tsc_convert(0x91); y1 = tsc_convert(0x91); y2 = tsc_convert(0x91);
+  tsc_convert(0xc0);                               /* power down: the pen line works again */
+  W32(G1_SET, TS_CS);
+  wait_ticks(2u);
+  if (R32(G1_IN) & TS_PEN) return 0;
+  if (x1 < 0 || x2 < 0 || y1 < 0 || y2 < 0 || x1 - x2 > TS_TOL || x2 - x1 > TS_TOL || y1 - y2 > TS_TOL || y2 - y1 > TS_TOL)
+    return -1;
+  x1 = (x1 + x2) / 2; y1 = (y1 + y2) / 2;
+  px = (int)(((int64_t)cal[0] * x1 + (int64_t)cal[1] * y1 + cal[2]) >> 16);
+  py = (int)(((int64_t)cal[3] * x1 + (int64_t)cal[4] * y1 + cal[5]) >> 16);
+  *sx = px < 0 ? 0 : px >= (int)LW ? (int)LW - 1 : px;
+  *sy = py < 0 ? 0 : py >= (int)LH ? (int)LH - 1 : py;
+  return 1;
+}
+
+/* After the boot block only: the pins are as Garmin's software leaves them, backlight and SPI are not.  Values and order
+ * from software 6.20.  Nothing is touched that already runs. */
+static __attribute__((unused)) void screen_cold_init(void)
+{
+  if (R32(0xfffb242cu) == (uint32_t)-200u && !(R32(0xfffb2424u) & 1u))      /* backlight, timer 3: 30 % (46 is the limit) */
+    {
+      W32(0xfffb2438u, (uint32_t)-140u);
+      W32(0xfffb2428u, 0xfffffffeu);
+      for (int i = 0; i < 1000 && (R32(0xfffb2434u) & 0x1fu) != 0u; i++) ;
+      W32(0xfffb2424u, 0x1843u);
+    }
+  if (R32(SPI_SET1) != 0x0bu || R32(SPI_SET2) != 0x8000u)
+    {
+      W32(SPI_SYSC, R32(SPI_SYSC) | 2u);
+      for (int i = 0; i < 200000 && !(R32(SPI_SYSST) & 1u); i++) ;
+      W32(SPI_SYSC, 1u);
+      W32(SPI_SET2, 0x8000u);
+      W32(SPI_SET1, 0x0bu);
+    }
+}
+
+#endif
+#endif /* MENU */
+
+#ifdef DUALBOOT
+/* Region 0x0e: this program, slot A at +0x020000, /mnt/cfg at +0x200000, slot B at +0x300000.  Unpacking: raw_len up to
+ * GARMIN_CAP at GARMIN_DECOMP, below COMP_BUF; it may overlap the place it is copied to (copied upwards). */
+#ifdef NUVI200
+#define RGN_BLK       0x17u            /* 0x17..0x4d */
+#define GARMIN_DECOMP 0x10800000u
+#define GARMIN_CAP    0x00780000u
+#define HWID          660u
+#define GARMIN_SW     "3.60"
+#define MAGIC_OS      "NV20NUTX"
+#define MAGIC_STOCK   "NV20GARM"
+#else
+#define RGN_BLK       0x1bu            /* 0x1b..0x68 */
+#define GARMIN_DECOMP 0x10600000u
+#define GARMIN_CAP    0x00a00000u
+#define HWID          476u
+#define GARMIN_SW     "6.20"
+#define MAGIC_OS      "NV35NUTX"
+#define MAGIC_STOCK   "NV35GARM"
+#endif
+#define SLOT_A_BLK    (RGN_BLK + 0x01u)
+#define SLOT_B_BLK    (RGN_BLK + 0x18u)
+#define COMP_BUF      0x11000000u
+#ifdef RAMSLOTS        /* test build (tools/nuvi350/ramtest350.py): both slots come from RAM, uploaded over USB */
+#define RAMSLOT_A     0x11a00000u
+#define RAMSLOT_B     0x11400000u
+static int ramslot_read(const struct nand_geom *g, uint32_t blk, uint32_t off, uint8_t *buf, uint32_t len, void (*progress)(uint32_t, uint32_t))
+{
+  (void)g; (void)nand_ro_read;
+  memcpy(buf, (const void *)(uintptr_t)((blk == SLOT_A_BLK ? RAMSLOT_A : RAMSLOT_B) + off), len);
+  if (progress) progress(len, len);
+  return 0;
+}
+#define nand_ro_read ramslot_read
+#endif
+#define NUTTX_LOAD    0x10100000u
+#define STOCK_BASE    0x10040000u
+#define TRAMP_ADDR    0x11e00000u
+
+struct slot_hdr
+{
+  char magic[8];
+  uint32_t version;
+  uint32_t flags;
+  uint32_t load_addr;
+  uint32_t raw_len;
+  uint32_t raw_crc32;
+  uint32_t comp_len;
+  uint32_t comp_crc32;
+  char label[28];
+};
+
+extern const uint32_t tramp_start[];
+extern const uint32_t tramp_end[];
+
+__asm__(
+  ".text\n"
+  ".align 2\n"
+  ".global tramp_start\n"
+  ".global tramp_end\n"
+  "tramp_start:\n"
+  "  msr cpsr_c, #0xd3\n"
+  "  mov r4, r0\n"
+  "  mov r5, r1\n"
+  "  mov r6, r2\n"
+  "  mov r7, r1\n"
+  "1:\n"
+  "  ldr r3, [r4], #4\n"
+  "  str r3, [r5], #4\n"
+  "  subs r6, r6, #1\n"
+  "  bne 1b\n"
+  "  mov r3, #0\n"
+  "  mcr p15, 0, r3, c7, c5, 0\n"
+  "  mov r8, #0\n"
+  "  mov r9, #0\n"
+  "  mov r10, #0\n"
+  "  mov r11, #0\n"
+  "  mov r12, #0\n"
+  "  bx r7\n"
+  "tramp_end:\n"
+);
+
+/* What Garmin's main software would have set up: we start right after the boot block. */
+static void hw_cold_init(void)
+{
+  screen_cold_init();
+
+  /* USB OTG + EP0 (0xfffb0400 / 0xfffb4000): exact sequence from boot block. */
   if ((OTG_SYSCON1 & 0x00070000u) != 0x00030000u ||
       !(OTG_SYSCON2 & 0x80000000u) ||
       EP_RXCFG(0) != 0x3001u)
@@ -593,7 +739,7 @@ static int boot_nuttx(void)
   line(2, "NuttX: checking NAND slot...", WARN);
   if (nand_ro_init(&g) != 0 ||
       nand_ro_read(&g, SLOT_A_BLK, 0, (uint8_t *)&h, sizeof(h), 0) != 0 ||
-      !magic_eq(h.magic, "NV20NUTX"))
+      !magic_eq(h.magic, MAGIC_OS))
     {
       line(2, "No NuttX in the flash, trying SD ...", WARN);
       sdboot();
@@ -642,7 +788,9 @@ static int boot_nuttx(void)
       return -6;
     }
 
+#ifdef NUVI200
   if (ts_pins_ready()) ts_mode(0);
+#endif
   line(2, "Starting NuttX...", GOOD);
   cache_sync();
   ((uint32_t (*)(const struct api *))(uintptr_t)NUTTX_LOAD)(&g_api);
@@ -661,7 +809,7 @@ static int boot_garmin(void)
   line(2, "Garmin: checking NAND slot...", WARN);
   if (nand_ro_init(&g) != 0 ||
       nand_ro_read(&g, SLOT_B_BLK, 0, (uint8_t *)&h, sizeof(h), 0) != 0 ||
-      !magic_eq(h.magic, "NV20GARM"))
+      !magic_eq(h.magic, MAGIC_STOCK))
     {
       boot_err = "Garmin slot missing";
       return -1;
@@ -723,13 +871,13 @@ static int boot_garmin(void)
     }
 
   if (hwid_ptr < STOCK_BASE || hwid_ptr - STOCK_BASE + 2u > h.raw_len ||
-      R16(GARMIN_DECOMP + (hwid_ptr - STOCK_BASE)) != 660u)
+      R16(GARMIN_DECOMP + (hwid_ptr - STOCK_BASE)) != HWID)
     {
       boot_err = "Garmin bad HWID";
       return -9;
     }
 
-  line(2, "Starting Garmin 3.60...", GOOD);
+  line(2, "Starting Garmin " GARMIN_SW "...", GOOD);
   wait_ms(100u, 1);
 
   /* Detach USB cleanly before handing over to stock Garmin. */
@@ -747,6 +895,52 @@ static int boot_garmin(void)
   return 0;
 }
 
+#endif /* DUALBOOT */
+
+#ifdef MENU
+#ifdef SDMENU
+/* ---- nuvi 350: NuttX from the SD card ---- */
+static const char *boot_err;                       /* why the last start failed: shown under the menu that comes back */
+static union { struct imghdr h; uint8_t b[512]; } sd_hd;
+static struct file sd_file;
+
+/* Open the image and read its header.  0 = good. */
+static int sd_look(void)
+{
+  int e = sd_open() ? 1 : find_file(IMG_NAME83, &sd_file);
+  boot_err = e == 1 ? "no SD card" : e == 2 ? "the SD card is not FAT32" : e == 3 ? "no " IMG_NAME " on the card" : "SD card read error";
+  if (e) return e;
+  if (sd_file.size < 512 || read_next(&sd_file, sd_hd.b, 1) != 1) return 4;
+  boot_err = IMG_NAME " is not valid";
+  return sd_hd.h.magic0 != IMG_MAGIC0 || sd_hd.h.magic1 != IMG_MAGIC1 || sd_hd.h.addr != RAMWIN_LO || !sd_hd.h.len ||
+         sd_hd.h.len > SD_MAXLEN || sd_file.size - 512 < sd_hd.h.len ? 5 : 0;
+}
+
+/* Loads while USB is served; a PC command stops it.  Returns only if NuttX is not started. */
+static int boot_nuttx(void)
+{
+  uint32_t done = 0, last = ~0u, cmd0 = n_cmd;
+  line(2, "NuttX: reading the SD card ...", WARN);
+  if (sd_look()) return -1;
+  while (done < sd_hd.h.len) {
+    uint32_t left = (sd_hd.h.len - done + 511) / 512;
+    unsigned n = read_next(&sd_file, (uint8_t *)(uintptr_t)(RAMWIN_LO + done), left < 64 ? left : 64);
+    if (!n) { boot_err = "SD card read error"; return -1; }
+    done += n * 512;
+    if (done >> 15 != last) { last = done >> 15; s2_bar(done, sd_hd.h.len, GOOD); }
+    poll();
+    if (n_cmd != cmd0) { boot_err = "stopped by the PC"; return -1; }
+  }
+  if (crc32_buf((const volatile uint8_t *)(uintptr_t)RAMWIN_LO, sd_hd.h.len) != sd_hd.h.crc) { boot_err = IMG_NAME " is damaged"; return -1; }
+  line(2, "Starting NuttX ...", GOOD);
+  cache_sync();
+  ((uint32_t (*)(const struct api *))(uintptr_t)RAMWIN_LO)(&g_api);
+  boot_err = "NuttX returned";
+  return -1;
+}
+static int boot_garmin(void) { return -1; }        /* its own software runs before us: card out, then RESET */
+#endif
+
 /* ---- start screen, menu, monitor (state machine: common/dualboot.h, shared with the 1390) ---- */
 static uint32_t slot_len[2];                       /* packed bytes in slot A / slot B, 0 = nothing usable there */
 static struct db_pen pen;
@@ -754,18 +948,27 @@ static struct db_pen pen;
 /* Only for the screen: boot_nuttx() and boot_garmin() make their own, complete checks. */
 static void look_at_slots(void)
 {
+#ifdef SDMENU
+  slot_len[0] = sd_look() ? 0 : sd_hd.h.len;
+#else
   static struct nand_geom g;
   static struct slot_hdr h;
   if (nand_ro_init(&g) != 0) return;
   for (int i = 0; i < 2; i++)
     if (nand_ro_read(&g, i ? SLOT_B_BLK : SLOT_A_BLK, 0, (uint8_t *)&h, sizeof(h), 0) == 0 &&
-        magic_eq(h.magic, i ? "NV20GARM" : "NV20NUTX") && h.flags == 1u && h.comp_len <= 0x003d0000u)
+        magic_eq(h.magic, i ? MAGIC_STOCK : MAGIC_OS) && h.flags == 1u && h.comp_len <= 0x003d0000u)
       slot_len[i] = h.comp_len;
+#endif
 }
 
 static void draw_home(void)
 {
-  s2_home("BOOT MONITOR d5", slot_len[0], slot_len[1], "", BS_DIM);
+#ifdef SDMENU
+#define S2_VERSION "BOOT MONITOR p5"
+#else
+#define S2_VERSION "BOOT MONITOR d5"
+#endif
+  s2_home(S2_VERSION, slot_len[0], slot_len[1], "", BS_DIM);
   usb_row();
 }
 
@@ -795,6 +998,13 @@ static uint32_t ms_since(uint32_t t0)              /* good for 36 h */
   return (d >> 15) * 1000u + (((d & 32767u) * 1000u) >> 15);
 }
 
+#ifdef SDMENU
+#define NO_STOCK "Garmin: see below"
+#define S2_HINT  "Garmin: card out, RESET (antenna)"
+#else
+#define NO_STOCK "not found"
+#define S2_HINT  ""
+#endif
 /* Countdown and menu.  Returns ACT_MON_* when we are to stay in the monitor. */
 static int boot_ui(int from_monitor)
 {
@@ -844,11 +1054,11 @@ static int boot_ui(int from_monitor)
           if (left / 100u != drawn) { drawn = left / 100u; s2_countdown(left, DB_COUNTDOWN_MS); }
           continue;
         }
-      if (!s2_menu) { s2_menu = 1; bs_menu_frame(); drawn = ~0u; }
+      if (!s2_menu) { s2_menu = 1; bs_menu_frame(); if (S2_HINT[0]) s2_status(S2_HINT, BS_DIM); drawn = ~0u; }
       if ((uint32_t)(m.sel | m.confirm << 8) != drawn)
         {
           drawn = (uint32_t)(m.sel | m.confirm << 8);
-          bs_menu_entries(m.sel, 1, stock == STOCK_READY, stock == STOCK_READY ? "original software" : "not found", 0, m.confirm);
+          bs_menu_entries(m.sel, 1, stock == STOCK_READY, stock == STOCK_READY ? "original software" : NO_STOCK, 0, m.confirm);
         }
     }
 }
@@ -881,24 +1091,34 @@ static void dualboot_loop(int warm)
         }
     }
 }
-#endif /* DUALBOOT200 */
+#endif /* MENU */
 
 void main(uint32_t cpsr, uint32_t entry_r12)
 {
-#ifdef NUVI200
+#if defined(NUVI200) || defined(DUALBOOT)
   keep_copy();
 #endif
   privileged = (cpsr & 0x1f) != 0x10;
-#ifdef DUALBOOT200
+#ifdef MENU
+#ifdef DUALBOOT
   hw_cold_init();
-  have_lcd = lcd_open(&con) && !con.portrait;
+#endif
+  have_lcd = lcd_open(&con);
+#ifdef NUVI200
+  have_lcd = have_lcd && !con.portrait;
+#endif
   t_start = hb_last = ticks();
   have_usb = (udc_start() == 0);
   look_at_slots();
   draw_home();
   {
+#ifdef DUALBOOT
     int warm = (entry_r12 == 12u && R32(0x11e42014u) == 1u);
     if (warm) W32(0x11e42014u, 0u);
+#else
+    int warm = 0;                                  /* Garmin's software always runs in between */
+    (void)entry_r12;
+#endif
     dualboot_loop(warm);
   }
 #else

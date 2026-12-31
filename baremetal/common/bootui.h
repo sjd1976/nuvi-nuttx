@@ -1,5 +1,5 @@
 /* Look of the boot screens: palette, text and number helpers.  Included after FB (uint16_t framebuffer), W and H are
- * defined.  Used by the 52, 1390 and 200.  Freestanding: no libc. */
+ * defined, or BS_AT(x, y) = the place of a pixel where rows do not follow each other in memory (nuvi 350).  Used by the 52, 1390 and 200.  Freestanding: no libc. */
 #ifndef FONT16_W                /* font.h has no include guard; console.h may have it already */
 #include "font.h"
 #endif
@@ -22,7 +22,11 @@
 #endif
 static void bs_fill(int x0, int y0, int x1, int y1, uint16_t c) {
     if (!BS_READY) return;
+#ifdef BS_AT
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *BS_AT(x, y) = c;
+#else
     for (int y = y0; y < y1; y++) { volatile uint16_t *r = FB + y * W; for (int x = x0; x < x1; x++) r[x] = c; }
+#endif
 }
 
 static uint16_t bs_blend(uint16_t fg, uint16_t bg, unsigned a) {   /* a = 0..15 */
@@ -45,12 +49,20 @@ static int bs_text(int x, int y, const char *s, uint16_t fg, uint16_t bg, int bi
         if (x + cw > W) break;
         const uint8_t *g = font + (c - 0x20) * (unsigned)(cw * ch / 2);
         for (int yy = 0; yy < ch; yy++) {
+#ifdef BS_AT
+            for (int xx = 0; xx < cw; xx += 2) {
+                uint8_t v = *g++;
+                *BS_AT(x + xx, y + yy) = lut[v >> 4];
+                *BS_AT(x + xx + 1, y + yy) = lut[v & 15];
+            }
+#else
             volatile uint16_t *row = FB + (y + yy) * W + x;
             for (int xx = 0; xx < cw; xx += 2) {
                 uint8_t v = *g++;
                 row[xx] = lut[v >> 4];
                 row[xx + 1] = lut[v & 15];
             }
+#endif
         }
     }
     return x;

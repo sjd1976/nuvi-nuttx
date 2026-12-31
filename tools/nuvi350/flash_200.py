@@ -60,6 +60,8 @@ FORBIDDEN_REGIONS = {
     0x4A: "boot-block staging 'J'",
     0x4B: "boot-block staging 'K'",
 }
+MODEL = "nuvi 200"          # flash_350.py sets its own values for these
+ENTER = "hold power slide switch LEFT + press RESET"
 HWID = 660                  # 0x0294, "nuvi 2xx Series"
 VER = 360                   # 0x0168, "3.60"
 IMAGE_BASE = 0x10040000
@@ -80,6 +82,9 @@ STATUS_TEXT = {
 NEG_OFFSET = 0xFFFFFFF0
 LOADER_REFUSED_REGIONS = {0x0D}   # flag 0x02 at 0x10022a34 in rgn_05_bootblock.bin
 REFUSED_TEST_REGION = 0x0D
+MODES = ["negative", "refused", "full"]
+LIVE_ALLOWED = True                # flash_350.py: False
+CAPTURES = "nuvi200"
 
 LOG = []
 
@@ -139,7 +144,7 @@ def preflight(img, region, expect_sha):
     if len(img) % 2:
         problems.append("odd length (loader read-modify-writes odd bytes; refuse)")
     if len(img) > MAX_REGION_0E_LEN:
-        problems.append(f"image too large: {len(img)} > {MAX_REGION_0E_LEN} bytes (55 x 128 KB blocks)")
+        problems.append(f"image too large: {len(img)} > {MAX_REGION_0E_LEN} bytes ({MAX_REGION_0E_LEN >> 17} x 128 KB blocks)")
     if len(img) < 16:
         problems.append("image too short for header")
     else:
@@ -150,7 +155,7 @@ def preflight(img, region, expect_sha):
         oa, oh, ov = p_a - IMAGE_BASE, p_h - IMAGE_BASE, p_v - IMAGE_BASE
         if not (0 <= oa <= len(img) - 2 and 0 <= oh <= len(img) - 2 and 0 <= ov <= len(img) - 2):
             problems.append(
-                f"nuvi 200 header pointers out of range for base {IMAGE_BASE:#x} "
+                f"{MODEL} header pointers out of range for base {IMAGE_BASE:#x} "
                 f"(A55A={p_a:#x}, HWID={p_h:#x}, VER={p_v:#x})"
             )
         else:
@@ -164,7 +169,7 @@ def preflight(img, region, expect_sha):
                 problems.append("HWID/VER pointers must sit before 0xa55a end marker")
             if not problems:
                 log(
-                    f"header OK (nuvi 200 convention): base {IMAGE_BASE:#x} | "
+                    f"header OK ({MODEL} convention): base {IMAGE_BASE:#x} | "
                     f"0xa55a @{oa:#x}, HWID {HWID} @{oh:#x}, VER {VER} @{ov:#x}"
                 )
     if expect_sha and sha != expect_sha.lower():
@@ -207,7 +212,7 @@ class Live:
         import usb.core
         import usb.util
         self.usb, self.util = usb, usb.util
-        log(f"waiting up to {wait:.0f}s for {VID:04x}:{PID:04x} (hold power slide switch LEFT + press RESET) ...")
+        log(f"waiting up to {wait:.0f}s for {VID:04x}:{PID:04x} ({ENTER}) ...")
         end = time.monotonic() + wait
         self.dev = None
         while time.monotonic() < end and not self.dev:
@@ -379,7 +384,7 @@ def run_full(io, img, region, chunk, sync_every):
     if ident is None or ident[0] != HWID:
         log(
             f"REFUSED before erase: connected loader reports product {ident[0] if ident else 'nothing'}, "
-            f"expected {HWID} (nuvi 200). Wrong unit? Nothing was erased."
+            f"expected {HWID} ({MODEL}). Wrong unit? Nothing was erased."
         )
         return False
     log(f"identity OK: product {ident[0]}, software {ident[1] / 100:.2f}")
@@ -389,7 +394,7 @@ def run_full(io, img, region, chunk, sync_every):
     if not ok:
         return False
     if io.live:
-        log(">>> erase accepted — loader is now locked in update mode; you may release the power switch.")
+        log(">>> erase accepted — loader is now locked in update mode; you may release the power switch/button.")
     n = (len(img) + chunk - 1) // chunk
     t0 = time.monotonic()
     syncs = 0
@@ -428,8 +433,8 @@ def run_full(io, img, region, chunk, sync_every):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["negative", "refused", "full"])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    ap.add_argument("mode", choices=MODES)
     ap.add_argument("image", nargs="?", help="image file (full mode)")
     ap.add_argument("--region", type=lambda s: int(s, 0), default=0x0E)
     ap.add_argument("--chunk", type=lambda s: int(s, 0), default=0x100, help="data bytes per 0x24 packet (even)")
@@ -443,8 +448,10 @@ def main():
     ap.add_argument("--wait", type=float, default=300)
     ap.add_argument("--raw", action="store_true", help="log every raw USB IN transfer")
     ap.add_argument("--sync-every", type=int, default=16, help="data packets between Product-Request sync barriers")
-    ap.add_argument("--out", default=os.path.join(ROOT, "private", "captures", "nuvi200"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "captures", CAPTURES))
     a = ap.parse_args()
+    if a.live and not LIVE_ALLOWED:
+        sys.exit("this unit's factory loader cannot write region 0x0e: dry run only")
     if a.chunk <= 0 or a.chunk % 2 or a.chunk > 0x1000:
         sys.exit("--chunk must be even, 2..4096")
 

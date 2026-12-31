@@ -292,7 +292,7 @@ Programs use two folders and never ask which unit they run on. The board start-u
 
 | Folder | For | 52, 1390 | 350 | 200 |
 |---|---|---|---|---|
-| `/mnt/cfg` | settings and small state | link to `/mnt/garmin` | link to `/mnt/sd` | its own LittleFS volume in flash; link to `/mnt/sd` if that volume does not mount |
+| `/mnt/cfg` | settings and small state | link to `/mnt/garmin` | as on the 200 | its own LittleFS volume in flash; link to `/mnt/sd` if that volume does not mount |
 | `/mnt/media` | everything else: music, pictures, plugins, programs, logs, updates | link to `/mnt/garmin` | link to `/mnt/sd` | link to `/mnt/sd` |
 
 - The links are entries in the NuttX pseudo file system (`CONFIG_FS_LINKS`, selected by the boards). They hold only a

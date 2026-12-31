@@ -1,4 +1,4 @@
-/* Simulated raw NAND (0x60 blocks of 64 pages of 2048+64 bytes) behind the three bus addresses the code uses.
+/* Simulated raw NAND (0x70 blocks of 64 pages of 2048+64 bytes) behind the three bus addresses the code uses.
  * It lives in shared memory, so a child process can be "switched off" in the middle of a write. */
 #pragma once
 #include <nuttx/config.h>
@@ -7,7 +7,21 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#define NBLK 0x60
+#define NBLK 0x70
+#ifdef UNIT350                    /* first block of region 0x0e, LCD timing, magic of the slots */
+#define RGN 0x1b
+#define LCD_OWN 239
+#define LCD_OTHER 319
+#define PRE "NV35"
+#else
+#define RGN 0x17
+#define LCD_OWN 319
+#define LCD_OTHER 239
+#define PRE "NV20"
+#endif
+#define SLOTA (RGN + 1)
+#define CFG (RGN + 16)
+#define SLOTB (RGN + 24)
 #define PG 2112
 struct sim
 {

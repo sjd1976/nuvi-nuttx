@@ -7,7 +7,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #define CHECK(c) do { if (!(c)) { S->broken++; printf("FAILED: %s (line %d)\n", #c, __LINE__); fflush(stdout); if (S->broken > 20) exit(1); } } while (0)
-#define CFG 0x27
 static void fill(uint8_t *p, uint32_t n) { while (n--) *p++ = rnd(); }
 /* A bit that ECC covers: data, codes (22 of 24 bits each) or marker */
 static uint32_t coded_bit(int chunk, bool data_only)
@@ -65,16 +64,16 @@ static void t_code(void)
 }
 
 /* ---- /dev/mtdcfg ---- */
-static void good_layout(void) { static uint8_t m[8192]; memset(m, 0, sizeof m); sim_erase_all(); m[0] = 2; m[3] = 0xea; loader_write(0x17, m, sizeof m, 0); memcpy(m, "NV20GARM", 8); loader_write(0x2f, m, sizeof m, 1); }
+static void good_layout(void) { static uint8_t m[8192]; memset(m, 0, sizeof m); sim_erase_all(); m[0] = 2; m[3] = 0xea; loader_write(RGN, m, sizeof m, 0); memcpy(m, PRE "GARM", 8); loader_write(SLOTB, m, sizeof m, 1); }
 static void t_driver(void)
 {
   static uint8_t w[8 * 64][2048], r[2048], r3[3 * 2048];
   good_layout();
   /* start conditions */
-  sim_lcd = 239; CHECK(drv_new().ret == -ENODEV && drv_new().mtd == NULL); sim_lcd = 319;
+  sim_lcd = LCD_OTHER; CHECK(drv_new().ret == -ENODEV && drv_new().mtd == NULL); sim_lcd = LCD_OWN;
   { uint8_t v = sim_id[3]; sim_id[3] = 0x15 + 1; CHECK(drv_new().mtd == NULL); sim_id[3] = v; }
-  S->cell[0x17][0][3] = 0; CHECK(drv_new().mtd == NULL && drv_new().fwu == NULL); S->cell[0x17][0][3] = 0xea;
-  S->cell[0x2f][0][0] = 0; CHECK(drv_new().mtd == NULL && drv_new().fwu == NULL); S->cell[0x2f][0][0] = 'N';
+  S->cell[RGN][0][3] = 0; CHECK(drv_new().mtd == NULL && drv_new().fwu == NULL); S->cell[RGN][0][3] = 0xea;
+  S->cell[SLOTB][0][0] = 0; CHECK(drv_new().mtd == NULL && drv_new().fwu == NULL); S->cell[SLOTB][0][0] = 'N';
   struct drv d = drv_new(); CHECK(d.ret == 0 && d.mtd && d.fwu); CHECK(S->nprog == 0 && S->nerase == 0);
   /* whole store: write, read, one flip in every coded chunk plus marker */
   CHECK(MTD_ERASE(d.mtd, 0, 8) == 8); fill(w[0], sizeof w);
@@ -154,16 +153,20 @@ static int same(int (*menu)(uint32_t, const char *, uint8_t *, uint32_t *), uint
 { uint32_t n = 0; int r = menu(blk, magic, got, &n); return r ? r : n + 64 == len && !memcmp(got, s + 64, n) ? 0 : -99; }
 static void t_slots(void)
 {
-  static uint8_t save[NBLK][64][PG]; static uint8_t slot2[1966080]; uint32_t len, glen = mkslot(garm, "NV20GARM", 0x10040000, 3300000);
+  static uint8_t save[NBLK][64][PG]; static uint8_t slot2[1966080]; uint32_t len, glen = mkslot(garm, PRE "GARM", 0x10040000, 3300000);
   uint32_t nfix = 0, nrej = 0;
   printf("  old versions: %s\n", have_old ? "real ones from git" : "NOT AVAILABLE, new ones used instead");
+  /* install350.py writes no blank pages: a last block with only its first page in use must not count as bad */
+  { good_layout(); struct drv d = drv_new(); len = mkslot(slot, PRE "NUTX", 0x10100000, 5 * 131072 + 1000); loader_write(SLOTA, slot, len, 0);
+    uint32_t lb = SLOTA + (len - 1) / 131072; CHECK((len - 1) % 131072 < 2048); memset(S->cell[lb][1], 0xff, 63 * PG); CHECK(install(&d, slot, len) == 0);
+    good_layout(); loader_write(SLOTA, slot, len, 0); memset(S->cell[lb][1], 0xff, 63 * PG); S->cell[lb][0][2048] = 0; CHECK(install(&d, slot, len) != 0); }
   for (int o = 0; o < 6; o++)
     {
-      good_layout(); loader_write(0x2f, garm, glen, o % 3 != 0); len = mkslot(slot, "NV20NUTX", 0x10100000, o ? 300000 + rnd() % 100000 : 1966080 - 64);
-      if (o < 2) loader_write(0x18, slot, len, o);                   /* first install through the preboot loader */
+      good_layout(); loader_write(SLOTB, garm, glen, o % 3 != 0); len = mkslot(slot, PRE "NUTX", 0x10100000, o ? 300000 + rnd() % 100000 : 1966080 - 64);
+      if (o < 2) loader_write(SLOTA, slot, len, o);                   /* first install through the preboot loader */
       else { struct drv d = o & 1 ? drv_old() : drv_new(); CHECK(install(&d, slot, len) == 0); }
-      CHECK(same(menu_new, 0x18, "NV20NUTX", slot, len) == 0); CHECK(same(menu_old, 0x18, "NV20NUTX", slot, len) == 0);
-      CHECK(same(menu_new, 0x2f, "NV20GARM", garm, glen) == 0); if (o < 2) CHECK(same(menu_old, 0x2f, "NV20GARM", garm, glen) == 0);
+      CHECK(same(menu_new, SLOTA, PRE "NUTX", slot, len) == 0); CHECK(same(menu_old, SLOTA, PRE "NUTX", slot, len) == 0);
+      CHECK(same(menu_new, SLOTB, PRE "GARM", garm, glen) == 0); if (o < 2) CHECK(same(menu_old, SLOTB, PRE "GARM", garm, glen) == 0);
       bool ecc = o >= 2 && !(o & 1 && have_old);
       memcpy(save, S->cell, sizeof save);
       for (int k = 0; k < 6; k++)
@@ -171,15 +174,15 @@ static void t_slots(void)
           uint32_t pages = (len + 2047) / 2048;
           if (ecc)
             {
-              for (uint32_t p = 0; p < pages; p++) if (S->cell[0x18 + p / 64][p % 64][2048 + 8] == 'N')
-                { for (int c = 0; c < 8; c++, nfix++) flip(0x18 + p / 64, p % 64, coded_bit(c, false)); flip(0x18 + p / 64, p % 64, (2048 + 8) * 8 + rnd() % 48); }
-              CHECK(same(menu_new, 0x18, "NV20NUTX", slot, len) == 0); CHECK(same(menu_old, 0x18, "NV20NUTX", slot, len) != 0);
+              for (uint32_t p = 0; p < pages; p++) if (S->cell[SLOTA + p / 64][p % 64][2048 + 8] == 'N')
+                { for (int c = 0; c < 8; c++, nfix++) flip(SLOTA + p / 64, p % 64, coded_bit(c, false)); flip(SLOTA + p / 64, p % 64, (2048 + 8) * 8 + rnd() % 48); }
+              CHECK(same(menu_new, SLOTA, PRE "NUTX", slot, len) == 0); CHECK(!have_old || same(menu_old, SLOTA, PRE "NUTX", slot, len) != 0);
               memcpy(S->cell, save, sizeof save);
             }
-          uint32_t p = 1 + rnd() % (pages - 2); if (ecc && S->cell[0x18 + p / 64][p % 64][2048 + 8] != 'N') continue;
+          uint32_t p = 1 + rnd() % (pages - 2); if (ecc && S->cell[SLOTA + p / 64][p % 64][2048 + 8] != 'N') continue;
           uint32_t b = coded_bit(3, true), b2; do b2 = coded_bit(3, true); while (b2 == b);
-          flip(0x18 + p / 64, p % 64, b); if (ecc) flip(0x18 + p / 64, p % 64, b2);
-          int r = same(menu_new, 0x18, "NV20NUTX", slot, len); CHECK(r == -4); nrej++;       /* CRC: never started damaged */
+          flip(SLOTA + p / 64, p % 64, b); if (ecc) flip(SLOTA + p / 64, p % 64, b2);
+          int r = same(menu_new, SLOTA, PRE "NUTX", slot, len); CHECK(r == -4); nrej++;       /* CRC: never started damaged */
           memcpy(S->cell, save, sizeof save);
         }
     }
@@ -187,23 +190,23 @@ static void t_slots(void)
   uint32_t ok_new = 0, ok_old = 0, none = 0, l1, l2;
   for (int k = 0; k < 80; k++)
     {
-      good_layout(); struct drv d = k & 1 ? drv_old() : drv_new(); l1 = mkslot(slot, "NV20NUTX", 0x10100000, 200000); l2 = mkslot(slot2, "NV20NUTX", 0x10100000, 180000 + rnd() % 200000);
+      good_layout(); struct drv d = k & 1 ? drv_old() : drv_new(); l1 = mkslot(slot, PRE "NUTX", 0x10100000, 200000); l2 = mkslot(slot2, PRE "NUTX", 0x10100000, 180000 + rnd() % 200000);
       CHECK(install(&d, slot, l1) == 0); uint32_t ops = (l2 + 2047) / 2048 + 2; S->cut = 1 + rnd() % (ops + 4); uint32_t sd = rnd();
       pid_t c = fork(); if (!c) { rnd_seed(sd); d = drv_new(); _exit(install(&d, slot2, l2) == 0 ? 0 : 1); }
       int st; waitpid(c, &st, 0); CHECK(WIFEXITED(st) && (WEXITSTATUS(st) == 77 || WEXITSTATUS(st) == 0)); S->cut = 0;
-      int a = same(menu_new, 0x18, "NV20NUTX", slot, l1), b = same(menu_new, 0x18, "NV20NUTX", slot2, l2); CHECK(a != -99 || b != -99);
+      int a = same(menu_new, SLOTA, PRE "NUTX", slot, l1), b = same(menu_new, SLOTA, PRE "NUTX", slot2, l2); CHECK(a != -99 || b != -99);
       if (!a) ok_old++; else if (!b) ok_new++; else none++; if (WEXITSTATUS(st) == 0) CHECK(!b);
       d = drv_new(); CHECK(d.fwu != NULL);
       /* a cut can leave the mark byte half erased: then the block is refused, as before */
-      int again = install(&d, slot2, l2); CHECK(again == 0 || again == -EIO); if (!again) CHECK(same(menu_new, 0x18, "NV20NUTX", slot2, l2) == 0 && same(menu_old, 0x18, "NV20NUTX", slot2, l2) == 0);
+      int again = install(&d, slot2, l2); CHECK(again == 0 || again == -EIO); if (!again) CHECK(same(menu_new, SLOTA, PRE "NUTX", slot2, l2) == 0 && same(menu_old, SLOTA, PRE "NUTX", slot2, l2) == 0);
     }
   /* refused updates write nothing */
-  good_layout(); struct drv d = drv_new(); len = mkslot(slot, "NV20NUTX", 0x10100000, 500000);
-  S->cell[0x1a][0][2048] = 0; CHECK(install(&d, slot, len) == -EIO && !S->nprog && !S->nerase); S->cell[0x1a][0][2048] = 0xff;
+  good_layout(); struct drv d = drv_new(); len = mkslot(slot, PRE "NUTX", 0x10100000, 500000);
+  S->cell[SLOTA + 2][0][2048] = 0; CHECK(install(&d, slot, len) == -EIO && !S->nprog && !S->nerase); S->cell[SLOTA + 2][0][2048] = 0xff;
   slot[70000] ^= 1; CHECK(install(&d, slot, len) == -EILSEQ && !S->nprog && !S->nerase); slot[70000] ^= 1;
-  S->cell[0x17][0][0] = 0; CHECK(install(&d, slot, len) == -ENODEV && !S->nprog && !S->nerase); S->cell[0x17][0][0] = 2;
-  S->failblk[0x19] = 2; CHECK(install(&d, slot, len) != 0); S->failblk[0x19] = 0; CHECK(same(menu_new, 0x18, "NV20NUTX", slot, len) != 0);
-  CHECK(install(&d, slot, len) == 0 && same(menu_new, 0x18, "NV20NUTX", slot, len) == 0);
+  S->cell[RGN][0][0] = 0; CHECK(install(&d, slot, len) == -ENODEV && !S->nprog && !S->nerase); S->cell[RGN][0][0] = 2;
+  S->failblk[(SLOTA + 1)] = 2; CHECK(install(&d, slot, len) != 0); S->failblk[(SLOTA + 1)] = 0; CHECK(same(menu_new, SLOTA, PRE "NUTX", slot, len) != 0);
+  CHECK(install(&d, slot, len) == 0 && same(menu_new, SLOTA, PRE "NUTX", slot, len) == 0);
   printf("  %u flips corrected by the new menu, %u damaged slots refused; 80 power cuts: old image %u, new %u, none %u\n", nfix, nrej, ok_old, ok_new, none);
 }
 
@@ -231,7 +234,7 @@ static int32_t get(int f)                                          /* version, o
 static uint32_t flip_all(void)
 {
   uint32_t n = 0;
-  for (int b = CFG; b < 0x2f; b++) for (int p = 0; p < 64; p++) if (S->cell[b][p][2048 + 8] == 'N' && !S->flipped[b][p]) { S->flipped[b][p] = 1; for (int c = 0; c < 8; c++, n++) flip(b, p, coded_bit(c, false)); }
+  for (int b = CFG; b < SLOTB; b++) for (int p = 0; p < 64; p++) if (S->cell[b][p][2048 + 8] == 'N' && !S->flipped[b][p]) { S->flipped[b][p] = 1; for (int c = 0; c < 8; c++, n++) flip(b, p, coded_bit(c, false)); }
   return n;
 }
 static uint8_t save[offsetof(struct sim, failblk)];                  /* cells and what goes with them */
@@ -259,14 +262,14 @@ static void t_lfs(void)
           lfs_unmount(&lfs); }
       /* control: the same flips on an old store are really harmful */
       d = drv_old(); int hurt = 0; memcpy(save, S, sizeof save);
-      for (int k = 0; k < 20; k++) { for (int b = CFG; b < 0x2f; b++) for (int p = 0; p < 64; p++) if (S->progs[b][p]) flip(b, p, rnd() % 16384);
+      for (int k = 0; k < 20; k++) { for (int b = CFG; b < SLOTB; b++) for (int p = 0; p < 64; p++) if (S->progs[b][p]) flip(b, p, rnd() % 16384);
         if (do_mount(d, false)) hurt++; else { for (int f = 0; f < NF; f++) if (get(f) != 105) { hurt++; break; } lfs_unmount(&lfs); } memcpy(S, save, sizeof save); }
       CHECK(hurt == 20); printf("  control, old driver with one flip per page: data lost in %d of 20 runs\n", hurt);
     }
   /* double flip in the newest metadata page: an older state or an error, never wrong content; and in file data: an error */
   int older = 0, err = 0;
   good_layout(); d = drv_new(); CHECK(do_mount(d, true) == 0); for (uint32_t v = 1; v < 5; v++) for (int f = 0; f < NF; f++) CHECK(put(f, v) == 0); lfs_unmount(&lfs); memcpy(save, S, sizeof save);
-  for (int b = CFG; b < 0x2f; b++) for (int p = 0; p < 64; p++) if (S->progs[b][p])
+  for (int b = CFG; b < SLOTB; b++) for (int p = 0; p < 64; p++) if (S->progs[b][p])
     { int c = rnd() % 8; uint32_t x = coded_bit(c, true), y; do y = coded_bit(c, true); while (x == y); flip(b, p, x); flip(b, p, y);
       int m = do_mount(d, false); if (m) { CHECK(m == LFS_ERR_CORRUPT); err++; } else { for (int f = 0; f < NF; f++) { int32_t g = get(f); CHECK(g != -1000); if (g < 0) err++; else if (g != 4) older++; } lfs_unmount(&lfs); }
       memcpy(S, save, sizeof save); }
@@ -274,7 +277,7 @@ static void t_lfs(void)
   int moved = 0;
   for (int k = 0; k < 30; k++)
     { good_layout(); d = drv_new(); CHECK(do_mount(d, true) == 0); for (int f = 0; f < NF; f++) CHECK(put(f, 1) == 0);
-      if (k < 15) { for (int b = CFG; b < 0x2f; b++) for (int p = 0; p < 64; p++) if (!S->progs[b][p]) flip(b, p, rnd() % 16384); lfs_unmount(&lfs); CHECK(do_mount(d, false) == 0); }
+      if (k < 15) { for (int b = CFG; b < SLOTB; b++) for (int p = 0; p < 64; p++) if (!S->progs[b][p]) flip(b, p, rnd() % 16384); lfs_unmount(&lfs); CHECK(do_mount(d, false) == 0); }
       else { int b = CFG + 2 + rnd() % 6; if (k & 1) S->failblk[b] = 1; else S->cell[b][0][2048] = 0; }
       uint32_t bad = 0; for (uint32_t v = 2; v < 12; v++) for (int f = 0; f < NF; f++) if (put(f, v)) bad++;
       CHECK(bad == 0); for (int f = 0; f < NF; f++) CHECK(get(f) == 11); lfs_unmount(&lfs); moved++; }
@@ -307,9 +310,9 @@ static void t_power(int seed, int ncut)
 static uint32_t slurp(const char *p, uint8_t *b, uint32_t cap) { FILE *f = fopen(p, "rb"); if (!f) { perror(p); exit(2); } uint32_t n = fread(b, 1, cap, f); fclose(f); return n; }
 static int mknand(char **a)
 {
-  good_layout(); uint32_t g = slurp(a[2], garm, sizeof garm), n = slurp(a[1], slot, sizeof slot); loader_write(0x2f, garm, g, 1);
-  if (a[3][0] == 'l') loader_write(0x18, slot, n, 0); else { struct drv d = a[3][0] == 'o' ? drv_old() : drv_new(); if (install(&d, slot, n)) return 1; }
-  if (a[4][0] == 'f') for (int b = 0x18; b < 0x27; b++) for (int p = 0; p < 64; p++) if (S->cell[b][p][2048 + 8] == 'N') for (int c = 0; c < 8; c++) flip(b, p, coded_bit(c, false));
+  good_layout(); uint32_t g = slurp(a[2], garm, sizeof garm), n = slurp(a[1], slot, sizeof slot); loader_write(SLOTB, garm, g, 1);
+  if (a[3][0] == 'l') loader_write(SLOTA, slot, n, 0); else { struct drv d = a[3][0] == 'o' ? drv_old() : drv_new(); if (install(&d, slot, n)) return 1; }
+  if (a[4][0] == 'f') for (int b = SLOTA; b < CFG; b++) for (int p = 0; p < 64; p++) if (S->cell[b][p][2048 + 8] == 'N') for (int c = 0; c < 8; c++) flip(b, p, coded_bit(c, false));
   sim_save(a[0]); return S->broken != 0;
 }
 int main(int argc, char **argv)

@@ -1,4 +1,4 @@
-/* Runs the real dual200.bin under qemu-arm (user mode) against a NAND image made by "test mknand".
+/* Runs the real dual200.bin / dual350.bin (built with -DUNIT350) under qemu-arm (user mode) against a NAND image made by "test mknand".
  * Every NAND and peripheral access faults and is decoded here.  Any NAND command that is not a read ends the test.
  * argv: dual200.bin nand.img nuttx|garmin.   Exit: 42 / 43 = that program was started, 3 = the menu started nothing. */
 #include <stdint.h>
@@ -15,15 +15,19 @@ static void outx(const char *s, u32 v) { char b[10]; out(s); for (int i = 0; i <
 static void done(int code) { sc(248, code, 0, 0, 0, 0, 0); for (;;) ; }
 static void bad(const char *why, u32 v) { outx(why, v); done(1); }
 #define NAND ((const u8 *)0x30000000)
-#define NANDLEN (0x60u * 64 * 2112)
+#define NANDLEN (0x70u * 64 * 2112)
 static u32 t32, idle, pages, naddr, row, col, garmin; static int data, seen; static u8 cmd, addr[5];
 static u8 nand_rd(void)
 {
+#ifdef UNIT350
+  static const u8 id[5] = {0xec, 0xd3, 0x51, 0x95, 0x58};
+#else
   static const u8 id[5] = {0xad, 0xdc, 0x80, 0x95, 0xad};
+#endif
   if (cmd == 0x70) return 0xc0;
   if (cmd == 0x90) return col < 5 ? id[col++] : 0;
   if (!data) bad("NAND read without a command ", cmd);
-  if (col >= 2112 || row >= 0x60 * 64) bad("NAND read outside the page ", row << 12 | col);
+  if (col >= 2112 || row >= 0x70 * 64) bad("NAND read outside the page ", row << 12 | col);
   return NAND[row * 2112 + col++];
 }
 static void nand_wr(u32 o, u8 v)
@@ -51,7 +55,12 @@ static u32 mmio_rd(u32 a)
 {
   switch (a) {
   case 0xfffbc410u: if (seen && ++idle > 40000) { outx("the menu started nothing; pages read ", pages); done(3); } return t32 += 64;
+#ifdef UNIT350
+  case 0xfffbe42cu: return key() ? 0 : 8;
+  case 0xfffb0c14u: case 0xfffb0c30u: return 0xffffffffu;
+#else
   case 0xfffbb42cu: return !key();
+#endif
   case 0xfffb0404u: return 0x00030000u; case 0xfffb0408u: return 0x80000000u;
   case 0xfffb4080u: return 0x3001; case 0xfffb7810u: return 0x80;
   case 0xfffe6014u: return 1; case 0xfffe6018u: return 1; case 0xfffe6030u: return 8; case 0xfffe6024u: return 0x40; case 0xfffe10ecu: return 0x3a;

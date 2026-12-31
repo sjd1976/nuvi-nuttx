@@ -5,8 +5,13 @@
 #include <unistd.h>
 struct sim *S;
 bool sim_quiet = true;
-uint32_t sim_lcd = 319;
-uint8_t sim_id[5] = { 0xad, 0xdc, 0x80, 0x95, 0xad };
+uint32_t sim_lcd = LCD_OWN;
+uint8_t sim_id[5] = 
+#ifdef UNIT350
+  { 0xec, 0xd3, 0x51, 0x95, 0x58 };
+#else
+  { 0xad, 0xdc, 0x80, 0x95, 0xad };
+#endif
 static struct mtd_dev_s *reg_mtd; static const struct file_operations *reg_fwu;
 static int locked;
 static uint64_t rs = 88172645463325252ull;
@@ -24,9 +29,10 @@ static void do_erase(uint32_t row)
 {
   uint32_t b = row / 64;
   if (naddr != 3 || row % 64) rule("erase with a bad address", row);
-  if (b < 0x18 || b > 0x2e) { rule("erase outside 0x18..0x2e", b); return; }
+  if (b < SLOTA || b >= SLOTB) { rule("erase outside slot A and /mnt/cfg", b); return; }
   S->nerase++;
-  if (S->cell[b][0][2048] == 0) rule("erase of a factory-bad block", b);
+  const uint8_t *m = &S->cell[b][0][2048];                          /* the loader's page number may start with a 0 byte */
+  if (m[0] == 0 && row3(m) != row) rule("erase of a factory-bad block", b);
   if (powercut())
     {
       int keep = rnd() % 4;            /* some cells are still charged */
@@ -42,7 +48,7 @@ static void do_prog(void)
 {
   uint32_t row = row3(addr + 2), b = row / 64, p = row % 64;
   if (naddr != 5 || addr[0] || addr[1]) rule("program with a bad address", row);
-  if (b < 0x18 || b > 0x2e) { rule("program outside 0x18..0x2e", b); return; }
+  if (b < SLOTA || b >= SLOTB) { rule("program outside slot A and /mnt/cfg", b); return; }
   if (pcount != 2048 && pcount != PG) rule("program of an odd length", pcount);
   if (S->progs[b][p]++) rule("page programmed twice without erase", row);
   S->nprog++;
@@ -124,7 +130,7 @@ int have_old = 0;
 struct drv drv_old(void) { return drv_new(); }
 int menu_old(uint32_t b, const char *m, uint8_t *o, uint32_t *l) { return menu_new(b, m, o, l); }
 #endif
-void sim_erase_all(void) { memset(S, 0, sizeof *S); memset(S->cell, 0xff, sizeof S->cell); }
+void sim_erase_all(void) { int broken = S->broken; memset(S, 0, sizeof *S); S->broken = broken; memset(S->cell, 0xff, sizeof S->cell); }
 void sim_init(void)
 {
   S = mmap(NULL, sizeof *S, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);

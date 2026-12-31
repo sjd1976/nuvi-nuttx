@@ -2,7 +2,8 @@
 
 Written for the 52 and 1390. The golden rules hold for every unit. **The nüvi 200 enters its preboot loader differently
 (power switch and RESET, no corner-hold) and needs its own firmware backup first:**
-[nuvi350_200.md](nuvi350_200.md) section 4. Nothing is written to the 350.
+[nuvi350_200.md](nuvi350_200.md) section 4. **The nüvi 350's factory loader cannot write its flash at all**; its way back is in
+section 5 of the same page.
 
 ## Golden Rules
 

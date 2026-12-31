@@ -66,7 +66,7 @@ arm-none-eabi-objcopy -O binary nuttx/nuttx nuttx/nuttx.bin
 | `nuvi1390:usbdrive` | `nuvinit_main` | older variant: composite CDC/ACM + MSC, no GPS/BT |
 | `nuvi1390:lvgl` | `nsh_main` | LVGL + writable GARMIN + `/dev/fwupdate`, no GPS/BT |
 | `nuvi1390:nsh` | `nsh_main` | minimal NSH + framebuffer + PMIC drivers |
-| `nuvi350:home`, `nuvi200:home` | `nuvinit_main` | launcher for the nüvi 350 / 200, started from the SD card (200: also from flash, [nuvi350_200.md](nuvi350_200.md) section 4); `tools/nuvi350/mksdimg.py nuttx.bin FOLDER` makes `NUTTX.IMG` / `NUVI200.IMG` for the SD card. A build for one refuses to run on the other |
+| `nuvi350:home`, `nuvi200:home` | `nuvinit_main` | launcher for the nüvi 350 / 200, started from the SD card or from flash ([nuvi350_200.md](nuvi350_200.md) sections 4 and 5); `tools/nuvi350/mksdimg.py nuttx.bin FOLDER` makes `NUTTX.IMG` / `NUVI200.IMG` for the SD card. A build for one refuses to run on the other |
 
 Check which board a `nuttx.bin` belongs to before bundling it (`grep CONFIG_ARCH_BOARD= nuttx/.config`). Neither
 bundler can tell: the 52 monitor Makefile even picks `nuttx/nuttx.bin` up by default.
@@ -128,6 +128,7 @@ flasher pre-flight and `/dev/fwupdate`). The version string is truncated to 31 b
 make -C tools/gpsnav_host && tools/gpsnav_host/test_nav -       # "-" = simulated receiver at Greenwich
 make -C tools/nuvi1390/gpssim                                   # sim1390 + replay1390
 tools/folders_test/run.sh OUTDIR                                # /mnt/cfg and /mnt/media, in the NuttX simulator (~1 GB)
+tools/nuvi350/power_test/run.sh OUTDIR                          # nüvi 200 and 350 battery driver
 tools/nuvi350/nand_test/run.sh OUTDIR                           # nüvi 200 flash code (configure and build nuvi200:home once)
 ```
 

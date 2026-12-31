@@ -27,6 +27,9 @@ SLOT_A_OFF = 0x020000
 SLOT_A_MAX_LEN = 15 * 0x20000  # phys 0x18..0x26 (0x27..0x2e reserved for /mnt/cfg)
 SLOT_B_OFF = 0x300000
 MAX_REGION_0E_LEN = 0x6E0 * 4096  # 7,208,960 B (55 * 128 KB)
+RGN_BLK = 0x17                 # physical block of region 0x0e
+UNIT, MON, STOCK = "200", "dual200.bin", "Garmin 3.60 (HWID 660)"
+MAGIC_OS, MAGIC_STOCK = b"NV20NUTX", b"NV20GARM"
 HDR_FMT = "<8sIIIIIII28s"
 HDR_SIZE = struct.calcsize(HDR_FMT)
 assert HDR_SIZE == 64
@@ -71,11 +74,11 @@ def build_slot(magic, load_addr, raw, label):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("monitor", help="dual200.bin")
-    ap.add_argument("nuttx", help="nuvi200:home nuttx.bin")
-    ap.add_argument("stock", help="rgn_0e_stock_360.bin")
+    ap.add_argument("monitor", help=MON)
+    ap.add_argument("nuttx", help=f"nuvi{UNIT}:home nuttx.bin")
+    ap.add_argument("stock", help=f"stock region 0x0e: {STOCK}")
     ap.add_argument("out", help="output region-0x0e image path")
-    ap.add_argument("--label", default="NuttX nuvi200:home", help="Slot A label (<=28 ASCII chars)")
+    ap.add_argument("--label", default=f"NuttX nuvi{UNIT}:home", help="Slot A label (<=28 ASCII chars)")
     a = ap.parse_args()
 
     mon = pathlib.Path(a.monitor).read_bytes()
@@ -89,18 +92,18 @@ def main():
     if len(nuttx) < 100000 or (nuttx[3] >> 4) != 0xE:
         sys.exit("nuttx image does not look like a valid ARM nuttx.bin")
     boards = set(re.findall(rb"NUVI-BOARD:(\d+);", nuttx))
-    if boards != {b"200"}:
-        sys.exit(f"nuttx image board marker is {sorted(boards)}, expected [b'200']")
+    if boards != {UNIT.encode()}:
+        sys.exit(f"nuttx image board marker is {sorted(boards)}, expected {UNIT}")
 
-    check_garmin_hdr(stock, "stock 3.60")
+    check_garmin_hdr(stock, "stock software")
 
-    slot_a, a_rcrc, a_clen, a_ccrc = build_slot(b"NV20NUTX", 0x10100000, nuttx, a.label)
-    slot_b, b_rcrc, b_clen, b_ccrc = build_slot(b"NV20GARM", 0x10040000, stock, "Garmin 3.60 (HWID 660)")
+    slot_a, a_rcrc, a_clen, a_ccrc = build_slot(MAGIC_OS, 0x10100000, nuttx, a.label)
+    slot_b, b_rcrc, b_clen, b_ccrc = build_slot(MAGIC_STOCK, 0x10040000, stock, STOCK)
 
     if len(slot_a) > SLOT_A_MAX_LEN:
         sys.exit(
             f"Slot A too large: {len(slot_a)} B (max {SLOT_A_MAX_LEN} B; "
-            "phys 0x27..0x2e reserved for /mnt/cfg)"
+            "the next 1 MB is /mnt/cfg)"
         )
     if SLOT_A_OFF + len(slot_a) > SLOT_B_OFF:
         sys.exit(
@@ -127,8 +130,8 @@ def main():
     sha = hashlib.sha256(out).hexdigest()
 
     def blks(off, length):
-        b0 = 0x17 + off // 0x20000
-        b1 = 0x17 + (off + length - 1) // 0x20000
+        b0 = RGN_BLK + off // 0x20000
+        b1 = RGN_BLK + (off + length - 1) // 0x20000
         return f"phys 0x{b0:02x}..0x{b1:02x} ({b1 - b0 + 1} blks)"
 
     print(f"monitor : {len(mon):>7} B @ 0x000000  {blks(0, len(mon))}")
@@ -140,6 +143,7 @@ def main():
     print(f"total   : {len(out):>7} B / {MAX_REGION_0E_LEN} B (spare {spare} B = {spare // 0x20000} full blks)")
     print(f"output  : {out_path}")
     print(f"sha256  : {sha}")
+    return out_path
 
 
 if __name__ == "__main__":

@@ -8,15 +8,15 @@ replaced by the open-source real-time OS [Apache NuttX](https://nuttx.apache.org
 
 The units have three completely different chips inside (MediaTek in the 52, ST in the 1390, TI OMAP in the 350 and 200)
 but run the same OS, the same launcher and the same apps. Garmin's own recovery loader is never touched on any of them.
-The 350 runs from an SD card and nothing is written to it: take the card out and Garmin's software is back. The 200 can
-run from an SD card the same way, or be installed to its flash with a start menu that still offers Garmin's software.
+The 350 and 200 can run from an SD card with nothing written to the unit (take the card out and Garmin's software is back),
+or be installed to their flash with a start menu that still offers Garmin's software.
 
 ## What works
 
 | | nüvi 52 | nüvi 1390 | nüvi 350 | nüvi 200 |
 |---|---|---|---|---|
-| Runs from | flash | flash | SD card | SD card, or flash |
-| Start menu: NuttX or Garmin's software | yes | yes | no | yes, when installed to flash |
+| Runs from | flash | flash | SD card, or flash | SD card, or flash |
+| Start menu: NuttX or Garmin's software | yes | yes | when installed to flash | when installed to flash |
 | Launcher: clock, settings, Paint, file browser | yes | yes | yes | yes |
 | Music player (MP3) | yes | yes | yes | yes |
 | Weather, Webcams from around the world | yes | yes | yes | yes |
@@ -38,10 +38,11 @@ and Bluetooth chips need are extracted on your own machine from Garmin's officia
 
 ## Before you try it: the risks
 
-- **On the 52 and 1390, and on a 200 installed to flash, this replaces the software on your unit.** Back up the unit's GARMIN USB drive first. Going back to stock
+- **On the 52 and 1390, and on a 350 or 200 installed to flash, this replaces the software on your unit.** Back up the unit's GARMIN USB drive first. Going back to stock
   firmware is possible and documented in [docs/recovery.md](docs/recovery.md).
-- **A 200 installed to flash needs a second backup**: its original firmware, read from the unit itself with
-  `tools/nuvi350/backup200.py` ([how](docs/nuvi350_200.md)). Going back to stock on the 200 is untested. The SD card start needs none of this.
+- **A 350 or 200 installed to flash needs a second backup**: its original firmware, read from the unit itself with
+  `backup350.py` or `backup200.py` in `tools/nuvi350/` ([how](docs/nuvi350_200.md)). Writing stock back has not been tried on
+  either unit. The SD card start needs none of this.
 - **Only one flash area is ever written**, the same one Garmin's own updater replaces. The tools refuse every
   other area, check that both the image and the connected unit are the right model, and only do a dry run unless
   told otherwise. Writing a wrong area could make a unit unrecoverable; those guards exist to prevent exactly that.
@@ -66,7 +67,7 @@ If you prefer to drive it by hand, the same docs are the manual:
 | get back to stock | [docs/recovery.md](docs/recovery.md) |
 | nüvi 52 hardware and drivers | [docs/nuvi52.md](docs/nuvi52.md), [docs/nuvi52_drivers.md](docs/nuvi52_drivers.md), [docs/nuvi52_gps.md](docs/nuvi52_gps.md) |
 | nüvi 1390 hardware, Bluetooth, GPS | [docs/nuvi1390.md](docs/nuvi1390.md), [docs/nuvi1390_bluetooth.md](docs/nuvi1390_bluetooth.md), [docs/nuvi1390_gps.md](docs/nuvi1390_gps.md) |
-| nüvi 350 and 200: hardware, SD card setup, installing the 200 to flash, open points | [docs/nuvi350_200.md](docs/nuvi350_200.md) |
+| nüvi 350 and 200: hardware, SD card setup, installing to flash, open points | [docs/nuvi350_200.md](docs/nuvi350_200.md) |
 
 ### Screenshots
 

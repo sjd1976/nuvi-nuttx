@@ -1,5 +1,7 @@
-/* nuvi 200: starts a new start menu (../monitor/dual200.bin) from RAM, as after power-on.  Nothing is flashed; RESET or
- * power off brings the installed one back.  nuvimon.py --device 350 run menuram.bin */
+/* Starts a new start menu from RAM, as after power-on: nuvi 200 ../monitor/dual200.bin (menuram.bin), nuvi 350
+ * ../monitor/ldr.bin (menuram350.bin).  Nothing is written; RESET or power off brings the installed one back.
+ * With -DRAMSLOTS (ramtest350.bin): the 350's dual-boot menu, slots in RAM; used by tools/nuvi350/ramtest350.py.
+ * nuvimon.py --device 350 run menuram.bin */
 .syntax unified
 .cpu arm926ej-s
 .arm
@@ -12,6 +14,18 @@
     ldr r1, [r0]
     bic r1, r1, #0x40000
     str r1, [r0]
+#ifdef RAMSLOTS                         /* nuvi 350: backlight timer and touch bus as its boot block leaves them */
+    ldr r0, =0xfffb2400
+    ldr r1, =0x1862
+    str r1, [r0, #0x24]
+    mvn r1, #199
+    str r1, [r0, #0x2c]
+    mvn r1, #99
+    str r1, [r0, #0x38]
+    ldr r0, =0xfffb0c00
+    mov r1, #2
+    str r1, [r0, #0x10]
+#endif
     ldr r0, =0xfffbc410
     ldr r1, [r0]
 1:  ldr r2, [r0]
@@ -45,6 +59,12 @@ copy:
     bx r5
 copy_end:
 .balign 4
+#ifdef RAMSLOTS
+image: .incbin "../monitor/ram350.bin"
+#elif defined(NUVI350)
+image: .incbin "../monitor/ldr.bin"
+#else
 image: .incbin "../monitor/dual200.bin"
+#endif
 .balign 4
 image_end:

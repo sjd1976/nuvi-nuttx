@@ -26,7 +26,7 @@ DEFAULT_OUT = os.path.join(os.path.dirname(DEV), "nuvi-nuttx-public")
 GH_USER = "sjd1976"
 GH_EMAIL = "360515098+sjd1976@users.noreply.github.com"      # numeric noreply: links commits to the account
 # Paths kept out of the PUBLIC history (every commit) until released; README lines that reference them are dropped.
-HOLD_PATHS = ["BLOG_POST.md", "CLAUDE.md", "AGENTS.md", "docs/agents"]   # agent notes stay private; blog not released yet
+HOLD_PATHS = ["BLOG_POST.md", "CLAUDE.md", "AGENTS.md", "docs/agents", "scripts/review_export.py"]   # agent notes stay private; blog not released yet
 HOLD_FILE = os.path.join(DEV, "private", "hold_paths.txt")               # more held paths, one per line; required
 CRED_FILE = os.environ.get("NUVI_PUBLIC_CREDENTIALS", os.path.expanduser("~/.config/git/nuvi52-public.credentials"))
 # If ~/.ssh/config defines this host alias (key of the public account), pushes go over SSH; fetch stays HTTPS.

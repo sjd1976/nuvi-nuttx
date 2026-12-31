@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs the real nuvi 200 start menu (dual200.bin) in an ARM926 emulator with a screen, the touch panel, the power switch and a
+"""Runs the real start menu of the nuvi 200 or 350 (dual200.bin, dual350.bin: told by the name) in an ARM926 emulator with a screen, the touch panel, the power switch and a
 read-only NAND, and plays taps on it.  Needs `pip install unicorn`, and lz4 for python3.  Touches no device.
-  emu200.py dual200.bin OUTDIR [SCENARIO ...]        all scenarios run in parallel (JOBS=3); screens go to OUTDIR/*.rgb565
+  emu200.py dualXXX.bin OUTDIR [SCENARIO ...]        all scenarios run in parallel (JOBS=3); screens go to OUTDIR/*.rgb565
 What it cannot show: real timing, the real panel, USB, and whether the original firmware likes the real hardware state."""
 import os, random, struct, subprocess, sys
 from unicorn import *
@@ -11,6 +11,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FB, HZ, STEP = 0x11F69F80, 32768, 24
 # a tap on the screen -> raw ADC values, the inverse of the panel calibration in main.c
 raw = lambda px, py: (round((20179210 - 65536 * py) / 24245), round((65536 * px + 4256974) / 28824))
+IS350 = len(sys.argv) > 1 and "350" in os.path.basename(sys.argv[1])
+RGN, NAND_ID, KEY_REG, KEY_BIT = (0x1B, b"\xec\xd3\x51\x95\x58", 0xFFFBE42C, 8) if IS350 else (0x17, b"\xad\xdc\x80\x95\xad", 0xFFFBB42C, 1)
+PPL, LINES = (240, 320) if IS350 else (320, 240)
+if IS350:
+    FB = 0x11FDA7E0
+
+    def raw(px, py):                        # TSC2046: solve the calibration in main.c for the raw values
+        a, b, c, d, e, f = -34, -5611, 22051236, -4250, -92, 16406457
+        u, v, k = px * 65536 + 32768 - c, py * 65536 + 32768 - f, a * e - b * d
+        return round((u * e - b * v) / k), round((a * v - d * u) / k)
 NUTTX, GARMIN, MON, YES, NO = (80, 95), (240, 95), (160, 160), (80, 95), (240, 95)
 ANY = (300, 230)
 tap = lambda t, p: (t, t + 0.15, p)
@@ -22,9 +32,11 @@ class Unit:
         s.cmd = 0; s.addr = []; s.col = s.row = 0; s.mode = {}; s.conv = 0; s.end = None; s.limit = 30
         s.reg = {0xFFFB0404: 0x30000, 0xFFFB0408: 0x80000000, 0xFFFB4080: 0x3001, 0xFFFB7810: 0x80, 0xFFFE6014: 1, 0xFFFE6018: 1,
                  0xFFFE6030: 8, 0xFFFE6024: 0x40, 0xFFFE10EC: 0x3A}
+        s.spi = []; s.flip = 0
+        if IS350: s.reg.update({0xFFFB0C10: 0, 0xFFFB0C14: 1, 0xFFFB0C24: 0, 0xFFFB0C28: 0, 0xFFFB2424: 0x1862, 0xFFFB242C: 0xFFFFFF38, 0xFFFB2438: 0xFFFFFF9C})
         if lcd:
             end = FB + 32 + 320 * 240 * 2 - 2
-            s.reg.update({0xFFFEC000: 0x81, 0xFFFEC004: 319, 0xFFFEC008: 239, 0xFFFEE3C8: FB & 0xFFFF, 0xFFFEE3CA: FB >> 16, 0xFFFEE3CC: end & 0xFFFF, 0xFFFEE3CE: end >> 16})
+            s.reg.update({0xFFFEC000: 0x81, 0xFFFEC004: PPL - 1, 0xFFFEC008: LINES - 1, 0xFFFEE3C8: FB & 0xFFFF, 0xFFFEE3CA: FB >> 16, 0xFFFEE3CC: end & 0xFFFF, 0xFFFEE3CE: end >> 16})
         u = s.u = Uc(UC_ARCH_ARM, UC_MODE_ARM); u.ctl_set_cpu_model(UC_CPU_ARM_926)
         u.mem_map(0x10000000, 0x2000000)
         u.mmio_map(0x0C000000, 0x1000, s.nr, None, s.nw, None)
@@ -58,12 +70,25 @@ class Unit:
             for t in [t for t in s.shots if s.sec() >= t]: s.pics[s.shots.pop(t)] = bytes(s.u.mem_read(FB + 32, 153600))
             if s.sec() > s.limit: s.stop("time")
             return s.t
-        if a == 0xFFFBB42C: return 0 if any(x <= s.sec() < y for x, y in s.key) else 1
+        if a == KEY_REG:
+            v = 0 if any(x <= s.sec() < y for x, y in s.key) else KEY_BIT
+            return v | (0 if s.pen() else 1 << 14) if IS350 else v
+        if IS350:
+            if a == 0xFFFBE434: return 0xEEB9
+            if a == 0xFFFBE430: return 6
+            if a == 0xFFFB0C30: return 3
+            if a == 0xFFFB0C38: return s.spi.pop(0) if s.spi else 0
         if a == 0xFFFE6034: return s.conv
         return s.reg.get(a, 0)
     def mw(s, u, o, n, v, d):
         a = 0xFFFB0000 + o
-        if a == 0xFFFE6020: s.conv = s.adc(v >> 12 & 7)
+        if IS350 and a == 0xFFFB0C34: s.tx = v
+        elif IS350 and a == 0xFFFB0C2C:
+            if v & 2:                                          # command: 0xd1 = X, 0x91 = Y, answer after a dummy word
+                p = s.pen(); x, y = (0, 0) if not p else (1500, 1500) if p == "light" else raw(*p)
+                if p == "light": s.flip ^= 1; x += 300 * s.flip; y += 300 * s.flip
+                w = {0xD1: x, 0x91: y}.get(s.tx, 0) << 3; s.spi = [0, w >> 8, 0, w & 255]
+        elif a == 0xFFFE6020: s.conv = s.adc(v >> 12 & 7)
         elif a == 0xFFFBE4F0: s.g1 = v
         elif a == 0xFFFBB4F0: s.mode["m"] = {6: 0, 0: 1, 2: 2}.get(v, 9)
         elif 0xFFFEC000 <= a < 0xFFFEC100 or 0xFFFEE300 <= a < 0xFFFEE400: s.stop(f"LCD register written {a:#x}")
@@ -72,7 +97,7 @@ class Unit:
     def nr(s, u, o, n, d):
         if n != 1 or o: s.stop(f"NAND read at {o:#x}"); return 0
         if s.cmd == 0x70: return 0xC0
-        if s.cmd == 0x90: s.col += 1; return (b"\xad\xdc\x80\x95\xad" + bytes(9))[min(s.col - 1, 9)]
+        if s.cmd == 0x90: s.col += 1; return (NAND_ID + bytes(9))[min(s.col - 1, 9)]
         s.col += 1
         i = s.row * 2112 + s.col - 1
         return s.nand[i] if s.col <= 2112 and i < len(s.nand) else 0xFF
@@ -93,8 +118,8 @@ class Unit:
 
 
 def nand(a, b):
-    img = bytearray(b"\xff" * (0x60 * 64 * 2112))
-    for blk, f in ((0x18, a), (0x2F, b)):
+    img = bytearray(b"\xff" * (0x70 * 64 * 2112))
+    for blk, f in ((RGN + 1, a), (RGN + 24, b)):
         for i in range(0, len(f), 2048):
             o = (blk * 64 + i // 2048) * 2112; img[o:o + len(f[i:i + 2048])] = f[i:i + 2048]
     return img
@@ -149,7 +174,7 @@ if __name__ == "__main__":
     image, out, names = sys.argv[1], sys.argv[2], sys.argv[3:]
     if len(names) == 1: sys.exit(one(names[0], image, out))
     os.makedirs(out, exist_ok=True)
-    subprocess.run(["python3", f"{HERE}/mkslots.py", f"{out}/a.slot", f"{out}/b.slot"], check=True)
+    subprocess.run(["python3", f"{HERE}/mkslots.py", f"{out}/a.slot", f"{out}/b.slot"] + ["350"] * IS350, check=True)
     names = names or list(scenarios(b"\0" * 9999, b"\0" * 9999))
     names.sort(key=lambda n: n not in ("forgotten_menu", "monitor_left_alone"))     # the long ones first
     from concurrent.futures import ThreadPoolExecutor

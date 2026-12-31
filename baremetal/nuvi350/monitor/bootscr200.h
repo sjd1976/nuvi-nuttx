@@ -1,4 +1,4 @@
-/* Screens of the nuvi 200 start menu (320x240), in the look of the 1390's.  FB, W and H come from the includer:
+/* Screens of the start menu of the nuvi 200 and 350 (320x240), in the look of the 1390's.  FB, W and H come from the includer:
  * main.c (device) or preview200.c (PC). */
 #define DB_LAYOUT   { 8, 58, 154, 130 }, { 166, 58, 312, 130 }, { 8, 142, 312, 180 }, { 0, 0, 0, 0 }
 #define DB_NO_TOUCH_MAP
@@ -12,7 +12,22 @@
 #define BM_BIG_DY   14
 #define BM_SMALL_DY 46
 #define BM_ORIGINAL "original Garmin software"
+#ifdef SDMENU                                      /* nuvi 350: everything comes from the SD card */
+#define BS_FOOTER_MENU "button: short = next, hold = start"
+#define S2_NAME     "NUVI 350"
+#define S2_MEMORY   "32 MB RAM, runs from card"
+#define S2_KEY      "touch or button = boot menu"
+#elif defined(DUALBOOT350)
+#define BS_FOOTER_MENU "button: short = next, hold = start"
+#define S2_NAME     "NUVI 350"
+#define S2_MEMORY   "32 MB RAM  2 GB flash"
+#define S2_KEY      "touch or button = boot menu"
+#else
 #define BS_FOOTER_MENU "switch: short = next, hold = start"
+#define S2_NAME     "NUVI 200"
+#define S2_MEMORY   "32 MB RAM  512 MB flash"
+#define S2_KEY      "touch or switch = boot menu"
+#endif
 
 #define S2_ROW(i)   (42 + (i) * 21)
 #define S2_BAR_Y    190
@@ -59,13 +74,18 @@ static void s2_home(const char *version, uint32_t os_bytes, uint32_t stock_bytes
     for (int y = 0; y < H; y += 16) bs_fill(0, y, W, y + 1, BS_GRID);
     for (int x = 0; x < W; x += 16) bs_fill(x, 0, x + 1, H, BS_GRID);
     bs_fill(0, 0, W, 30, BS_BG); bs_fill(0, 30, W, 31, BS_LINE); bs_fill(0, 31, W, 32, BS_CYAN);
-    int x = bs_text(8, 3, "NUVI 200", BS_CYAN, BS_BG, 1);
+    int x = bs_text(8, 3, S2_NAME, BS_CYAN, BS_BG, 1);
     bs_text(x + 12, 9, version, BS_DIM, BS_BG, 0);
     bs_fill(8, 37, W - 8, 37 + 5 * 21 + 6, BS_PANEL); bs_fill(8, 37, 10, 37 + 5 * 21 + 6, BS_CYAN);
     s2_row(0, "CPU", "OMAP16xx / ARM926EJ-S", BS_TEXT);
-    s2_row(1, "MEMORY", "32 MB RAM  512 MB flash", BS_TEXT);
+    s2_row(1, "MEMORY", S2_MEMORY, BS_TEXT);
+#ifdef SDMENU
+    s2_slot(2, "NUTTX", "NUTTX.IMG", os_bytes);
+    s2_row(3, "GARMIN", "card out, then RESET", BS_TEXT); (void)stock_bytes;
+#else
     s2_slot(2, "NUTTX", "slot A", os_bytes);
     s2_slot(3, "GARMIN", "slot B", stock_bytes);
+#endif
     s2_row(4, "USB", usb, usb_c);
     bs_fill(0, 153, W, H, BS_BG);
 }
@@ -81,5 +101,5 @@ static void s2_countdown(uint32_t left_ms, uint32_t all_ms) {
     s2_bar(all_ms - left_ms, all_ms, BS_AMBER);
 }
 static void s2_monitor(const char *s) {
-    s2_message("USB monitor", BS_HOST); s2_status(s, BS_HOST); s2_bar(64, 64, BS_HOST); bs_footer("touch or switch = boot menu");
+    s2_message("USB monitor", BS_HOST); s2_status(s, BS_HOST); s2_bar(64, 64, BS_HOST); bs_footer(S2_KEY);
 }

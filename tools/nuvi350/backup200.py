@@ -96,6 +96,8 @@ def check(d):
 # ---- the unit ----
 
 class Unit:
+    MODEL, NAME, WIDTH = "nuvi 200", "nuvi200 ", 320     # backup350.py has its own
+
     def __init__(self):
         import usb.core
         import nuvimon
@@ -110,11 +112,11 @@ class Unit:
         ver = ver[4:].split(b"\0")[0].decode("ascii", "replace") if ver else ""
         if not ver:
             sys.exit("backup200: no monitor answers. If NuttX is running, type `reboot` in its shell and try again in the start menu")
-        if not ver.startswith("nuvi200 "):
-            sys.exit(f"backup200: this is not a nuvi 200 (monitor says {ver!r}). Nothing was read")
+        if not ver.startswith(self.NAME):
+            sys.exit(f"backup200: this is not a {self.MODEL} (monitor says {ver!r}). Nothing was read")
         p = self.one("P", b"p", LCD_TIMING0)
-        if not p or p[1] or struct.unpack_from("<I", p, 8)[0] & 0x3FF != 319:
-            sys.exit("backup200: this unit does not have the nuvi 200's screen. Nothing was read")
+        if not p or p[1] or struct.unpack_from("<I", p, 8)[0] & 0x3FF != self.WIDTH - 1:
+            sys.exit(f"backup200: this unit does not have the {self.MODEL}'s screen. Nothing was read")
         say("unit:", ver)
 
     def packets(self, timeout):
@@ -188,18 +190,24 @@ class Unit:
                 sys.exit("backup200: the unit stopped sending, try again")
         return bytes(out)
 
-    def region(self, buf):
-        ret, text = self.run([0x52454144, FIRST, COUNT, buf, 0])
+    def region(self, buf, first=FIRST, count=COUNT, nand_id=NAND_ID, send=True):
+        """count blocks from first, as they are in the flash; nand_id None = any chip with this geometry.
+        send=False: only the CRC-32, worked out by the unit"""
+        size = count * BLK
+        ret, text = self.run([0x52454144, first, count, buf, 0])
         val = {k: int(v, 16) for k, v in re.findall(r"^(\w[\w ]*?) +([0-9a-f]{8})$", text, re.M)}
         ident = re.search(r"^die0 id: ((?:[0-9a-f]{2} ?){5})", text, re.M)
-        if not ident or ident.group(1).strip() != NAND_ID or any(val.get(k) != v for k, v in GEOMETRY.items()):
-            sys.exit("backup200: the flash chip is not the one of the nuvi 200 this was made for. Nothing was saved")
-        if ret or "dump ok" not in text or val.get("dump bytes") != SIZE or val.get("dump errs") != 0:
+        self.nand_id = ident.group(1).strip() if ident else None
+        if not ident or (nand_id and self.nand_id != nand_id) or any(val.get(k) != v for k, v in GEOMETRY.items()):
+            sys.exit(f"backup200: the flash chip is not the one of the {self.MODEL} this was made for ({self.nand_id}). Nothing was saved")
+        if ret or "dump ok" not in text or val.get("dump bytes") != size or val.get("dump errs") != 0:
             sys.exit(f"backup200: the unit reported read errors (result {ret}). Nothing was saved")
         crc = val.get("dump crc32")
-        if self.crc(buf, SIZE) != crc:
+        if self.crc(buf, size) != crc:
             sys.exit("backup200: the unit's memory changed after reading. Nothing was saved")
-        d = self.dump(buf, SIZE)
+        if not send:
+            return crc
+        d = self.dump(buf, size)
         if zlib.crc32(d) != crc:
             sys.exit("backup200: damaged on the way over USB, try again")
         return d
